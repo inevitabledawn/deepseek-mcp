@@ -1,4 +1,4 @@
 {
-  "description": "Intercepts Agent/Task calls for the deepseek worker bridge and appends the worker-orchestration system prompt section",
+  "description": "Intercepts Agent/Task calls for the deepseek worker bridge, appends the worker-orchestration system prompt section, and draws the OpenCode Go usage limits with a live worker counter above the prompt",
   "modules": ["./register.js"]
 }

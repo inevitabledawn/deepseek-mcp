@@ -1,5 +1,21 @@
 // deepseek-orchestrator mod: route native Agent/Task calls to the user-scope
-// `deepseek` MCP server and add the worker-orchestration system prompt section.
+// `deepseek` MCP server, add the worker-orchestration system prompt section,
+// and draw the OpenCode Go usage limits plus a live worker counter above the prompt.
+
+import { KEY_SUFFIX, USAGE_URL, bandRuns, parseUsage } from './usage.js'
+
+const TTL_MS = 60_000
+const FETCH_TIMEOUT_MS = 10_000
+
+// Last fetch outcome: { at, ok, meters }. Module state resets on reload.
+let cached = null
+let inFlight = null
+
+// Session-local worker counter: routed Agent/Task calls that are running, have
+// completed, or failed. Resets on reload.
+let running = 0
+let done = 0
+let failed = 0
 
 const WORKER_POLICY = `## DeepSeek worker orchestration
 
@@ -12,6 +28,65 @@ How to use workers well:
 - Parallelize independent tasks. Issue several Agent calls in one message for work that does not depend on other results; keep dependent steps sequential and put the earlier report into the next brief.
 - Treat reports as claims until verified. The worker can read and write files and run commands in this workspace. Review its diff and run the relevant checks yourself before accepting or building on its report.
 - If an Agent call returns an error result (worker unavailable or failed), say so and either retry once or do the task yourself; do not pretend it succeeded.`
+
+// Reads the Go key and fetches usage. Never rejects; the key and body stay here.
+async function loadUsage($) {
+  try {
+    const home = await $.env.get('HOME')
+    if (!home) return { ok: false, meters: [] }
+    let key
+    try {
+      key = (await $.fs.read(home + KEY_SUFFIX)).trim()
+    } catch {
+      return { ok: false, meters: [] }
+    }
+    if (!key) return { ok: false, meters: [] }
+    const res = await $.http.fetch(USAGE_URL, {
+      method: 'GET',
+      headers: { Authorization: 'Bearer ' + key, Accept: 'application/json' },
+      timeoutMs: FETCH_TIMEOUT_MS,
+    })
+    if (!res.ok || res.status !== 200) return { ok: false, meters: [] }
+    const meters = parseUsage(res.text)
+    if (!meters) return { ok: false, meters: [] }
+    return { ok: true, meters }
+  } catch {
+    return { ok: false, meters: [] }
+  }
+}
+
+// Refreshes the cache and asks the band to redraw. Never rejects.
+async function refreshUsage($) {
+  try {
+    const result = await loadUsage($)
+    cached = { at: await $.clock.now(), ok: result.ok, meters: result.meters }
+    inFlight = null
+    $.ui.invalidate('ui.render')
+  } catch {
+    inFlight = null
+  }
+}
+
+// Starts at most one refresh at a time.
+function kickRefresh($) {
+  if (inFlight) return inFlight
+  inFlight = refreshUsage($)
+  return inFlight
+}
+
+// Counts one routed worker and asks the band to redraw.
+function workerStarted($) {
+  running += 1
+  $.ui.invalidate('ui.render')
+}
+
+// Finishes one routed worker and asks the band to redraw.
+function workerFinished($, ok) {
+  running = Math.max(0, running - 1)
+  if (ok) done += 1
+  else failed += 1
+  $.ui.invalidate('ui.render')
+}
 
 // Builds the Agent tool's `completed` output record (matches AgentOutput in the
 // 2.1.347 claude-code-tools declarations).
@@ -77,27 +152,33 @@ export function register(on, options) {
     }
 
     const startedAt = Date.now()
-    let mcpResult
+    let ok = false
+    workerStarted($)
     try {
-      mcpResult = await runDeepSeekWorker($, { prompt: String(e.prompt ?? '') })
-    } catch (error) {
-      const reason = String(error?.message ?? error)
-      return { deny: 'DeepSeek worker could not be reached: ' + reason + '. Retry once, or do the task yourself.' }
-    }
-
-    const payload = readWorkerPayload(mcpResult)
-    const report = typeof payload.final_text === 'string' ? payload.final_text.trim() : ''
-    const exitCode = typeof payload.exit_code === 'number' ? payload.exit_code : 0
-
-    if (mcpResult?.isError || exitCode !== 0) {
-      const detail = (report || 'no output').slice(-1000)
-      return {
-        deny: 'DeepSeek worker failed (exit_code ' + exitCode + '): ' + detail + '. Retry once, or do the task yourself.',
+      let mcpResult
+      try {
+        mcpResult = await runDeepSeekWorker($, { prompt: String(e.prompt ?? '') })
+      } catch (error) {
+        const reason = String(error?.message ?? error)
+        return { deny: 'DeepSeek worker could not be reached: ' + reason + '. Retry once, or do the task yourself.' }
       }
-    }
 
-    return {
-      result: completedAgentResult(e, report || '(DeepSeek worker returned no text)', startedAt),
+      const payload = readWorkerPayload(mcpResult)
+      const report = typeof payload.final_text === 'string' ? payload.final_text.trim() : ''
+      const exitCode = typeof payload.exit_code === 'number' ? payload.exit_code : 0
+
+      if (mcpResult?.isError || exitCode !== 0) {
+        const detail = (report || 'no output').slice(-1000)
+        return {
+          deny: 'DeepSeek worker failed (exit_code ' + exitCode + '): ' + detail + '. Retry once, or do the task yourself.',
+        }
+      }
+
+      const result = completedAgentResult(e, report || '(DeepSeek worker returned no text)', startedAt)
+      ok = true
+      return { result }
+    } finally {
+      workerFinished($, ok)
     }
   }).catch(async ($, e, next) => {
     if (next.called) return next(e)
@@ -123,6 +204,72 @@ export function register(on, options) {
           scope: 'session',
         },
       ],
+    }
+  })
+
+  on('session.start', async ($, e, next) => {
+    try {
+      if ((await $.env.get('OPENCODE_GO_WORKER')) !== '1') {
+        kickRefresh($)
+      }
+    } catch {
+      // Never block session start on usage.
+    }
+    return next(e)
+  })
+
+  on('turn.complete', async ($, e, next) => {
+    try {
+      if (e.agentId === undefined && (await $.env.get('OPENCODE_GO_WORKER')) !== '1') {
+        kickRefresh($)
+      }
+    } catch {
+      // Never block a turn on usage.
+    }
+    return next(e)
+  })
+
+  on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
+    try {
+      if ((await $.env.get('OPENCODE_GO_WORKER')) === '1') {
+        return next(e)
+      }
+      if (!cached || (await $.clock.now()) - cached.at > TTL_MS) {
+        kickRefresh($)
+      }
+      const { Box, Text } = $.ui.resolve(e)
+      const meters = cached && cached.ok ? cached.meters : null
+      const hasUsage = Array.isArray(meters) && meters.length > 0
+      const hasWorkers = running > 0 || done > 0 || failed > 0
+      const span = run => {
+        switch (run.style) {
+          case 'brand': return Text({ color: 'claude', bold: true, children: [run.text] })
+          case 'accent': return Text({ color: 'claude', bold: true, children: [run.text] })
+          case 'dim': return Text({ dimColor: true, children: [run.text] })
+          case 'limited':
+          case 'danger': return Text({ color: 'red', bold: true, children: [run.text] })
+          default: return run.text
+        }
+      }
+      // Full-width row keeps the line left-aligned on every surface; the single Text row is the height floor.
+      // size and mono are ignored by the terminal and keep the gauge even in the Desktop app.
+      return Box({
+        flexDirection: 'row',
+        width: '100%',
+        children: [
+          Text({
+            dimColor: !hasUsage && !hasWorkers,
+            size: 'footnote',
+            mono: true,
+            tabular: true,
+            wrap: 'truncate-end',
+            maxLines: 1,
+            children: bandRuns(meters, { running, done, failed }).map(span),
+          }),
+        ],
+      })
+    } catch {
+      return next(e)
     }
   })
 }

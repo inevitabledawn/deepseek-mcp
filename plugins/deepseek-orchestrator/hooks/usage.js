@@ -1,4 +1,5 @@
-// Pure parsing and formatting for the OpenCode Go usage endpoint response.
+// Pure parsing and formatting for the OpenCode Go usage endpoint response and
+// the session's DeepSeek worker counter.
 
 export const USAGE_URL = 'https://opencode.ai/inference/go/v1/usage'
 export const KEY_SUFFIX = '/.config/opencode-go/api_key'
@@ -73,7 +74,43 @@ export function usageRuns(meters) {
   return runs
 }
 
-// Plain-text form of the row, as the band shows it.
+// Appends the worker counter after the usage runs: accent+bold running number,
+// normal done number, red+bold failed part, dim labels and separators. Idle
+// counters produce no runs at all.
+export function counterRuns(counts) {
+  const running = counts?.running ?? 0
+  const done = counts?.done ?? 0
+  const failed = counts?.failed ?? 0
+  const runs = []
+  if (running > 0) {
+    runs.push(
+      { text: '  ·  ', style: 'dim' },
+      { text: String(running), style: 'accent' },
+      { text: ' running', style: 'dim' },
+    )
+  }
+  if (done > 0) {
+    runs.push(
+      { text: '  ·  ', style: 'dim' },
+      { text: String(done), style: 'normal' },
+      { text: ' done', style: 'dim' },
+    )
+  }
+  if (failed > 0) {
+    runs.push(
+      { text: '  ·  ', style: 'dim' },
+      { text: String(failed) + ' failed', style: 'danger' },
+    )
+  }
+  return runs
+}
+
+// The whole band row: usage meters followed by the worker counter.
+export function bandRuns(meters, counts) {
+  return [...usageRuns(meters), ...counterRuns(counts)]
+}
+
+// Plain-text form of the usage row, as the band shows it.
 export function usageText(meters) {
   return usageRuns(meters).map(run => run.text).join('')
 }
