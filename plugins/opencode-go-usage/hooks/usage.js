@@ -2,6 +2,10 @@
 
 export const USAGE_URL = 'https://opencode.ai/inference/go/v1/usage'
 export const KEY_SUFFIX = '/.config/opencode-go/api_key'
+export const METER_CELLS = 5
+
+const FILLED = '▰'
+const EMPTY = '▱'
 
 const METERS = [
   ['rolling', '5h'],
@@ -37,15 +41,32 @@ export function parseUsage(text) {
   return meters
 }
 
-// Splits the row into text runs; rate-limited runs are flagged for highlighting.
+// Fills five cells for a percent, clamped to 0-100.
+export function meterCells(percent) {
+  const clamped = Math.min(100, Math.max(0, percent))
+  const filled = Math.min(METER_CELLS, Math.max(0, Math.round((clamped / 100) * METER_CELLS)))
+  return { filled: FILLED.repeat(filled), empty: EMPTY.repeat(METER_CELLS - filled) }
+}
+
+// Splits the row into styled runs: brand (Go), dim (labels, separators, empty
+// cells), accent (filled cells), normal (percents), and limited (red and bold).
 export function usageRuns(meters) {
   if (!Array.isArray(meters) || meters.length === 0) {
-    return [{ text: 'Go —', limited: false }]
+    return [{ text: 'Go —', style: 'dim' }]
   }
-  const runs = [{ text: 'Go ', limited: false }]
-  for (const meter of meters) {
-    if (runs.length > 1) runs.push({ text: ' · ', limited: false })
-    runs.push({ text: meter.label + ' ' + meter.percent + '%', limited: meter.limited })
+  const runs = [{ text: 'Go', style: 'brand' }]
+  for (let i = 0; i < meters.length; i++) {
+    const meter = meters[i]
+    runs.push(i === 0 ? { text: '  ', style: 'normal' } : { text: '  ·  ', style: 'dim' })
+    const { filled, empty } = meterCells(meter.percent)
+    if (meter.limited) {
+      runs.push({ text: meter.label + ' ' + filled + empty + ' ' + meter.percent + '%', style: 'limited' })
+      continue
+    }
+    runs.push({ text: meter.label + ' ', style: 'dim' })
+    if (filled) runs.push({ text: filled, style: 'accent' })
+    if (empty) runs.push({ text: empty, style: 'dim' })
+    runs.push({ text: ' ' + meter.percent + '%', style: 'normal' })
   }
   return runs
 }

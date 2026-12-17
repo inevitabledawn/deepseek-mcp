@@ -88,12 +88,20 @@ export function register(on) {
       const { Text } = $.ui.resolve(e)
       const meters = cached && cached.ok ? cached.meters : null
       const hasUsage = Array.isArray(meters) && meters.length > 0
+      const span = run => {
+        switch (run.style) {
+          case 'brand': return Text({ color: 'claude', bold: true, children: [run.text] })
+          case 'accent': return Text({ color: 'claude', children: [run.text] })
+          case 'dim': return Text({ dimColor: true, children: [run.text] })
+          case 'limited': return Text({ color: 'red', bold: true, children: [run.text] })
+          default: return run.text
+        }
+      }
       return Text({
         dimColor: !hasUsage,
         wrap: 'truncate-end',
-        children: usageRuns(meters).map(run =>
-          run.limited ? Text({ color: 'red', bold: true, children: [run.text] }) : run.text
-        ),
+        maxLines: 1,
+        children: usageRuns(meters).map(span),
       })
     } catch {
       return next(e)

@@ -1,5 +1,5 @@
 import { expect, mock, test } from 'claude-code/testing'
-import { parseUsage, usageRuns, usageText } from '../hooks/usage.js'
+import { meterCells, parseUsage, usageRuns, usageText } from '../hooks/usage.js'
 
 const USAGE_OK = JSON.stringify({
   usage: {
@@ -16,6 +16,9 @@ const RATE_LIMITED = JSON.stringify({
     monthly: { status: 'ok', percent: 50, resetsAt: '2027-01-01T00:00:00Z' },
   },
 })
+
+const ROW_OK = 'Go  5h ▰▰▱▱▱ 30%  ·  7d ▰▰▱▱▱ 45%  ·  mo ▰▰▰▱▱ 50%'
+const ROW_LIMITED = 'Go  5h ▰▰▰▰▰ 100%  ·  7d ▰▰▱▱▱ 45%  ·  mo ▰▰▰▱▱ 50%'
 
 const BAND = {
   plugin: 'opencode-go-usage',
@@ -56,18 +59,28 @@ function stubUsage(on, body: string | null, requests?: any[]) {
 }
 
 test('parseUsage reads ok, rate-limited, and missing meters', () => {
-  expect(usageText(parseUsage(USAGE_OK))).toBe('Go 5h 30% · 7d 45% · mo 50%')
+  expect(usageText(parseUsage(USAGE_OK))).toBe(ROW_OK)
   expect(usageRuns(parseUsage(USAGE_OK))).toEqual([
-    { text: 'Go ', limited: false },
-    { text: '5h 30%', limited: false },
-    { text: ' · ', limited: false },
-    { text: '7d 45%', limited: false },
-    { text: ' · ', limited: false },
-    { text: 'mo 50%', limited: false },
+    { text: 'Go', style: 'brand' },
+    { text: '  ', style: 'normal' },
+    { text: '5h ', style: 'dim' },
+    { text: '▰▰', style: 'accent' },
+    { text: '▱▱▱', style: 'dim' },
+    { text: ' 30%', style: 'normal' },
+    { text: '  ·  ', style: 'dim' },
+    { text: '7d ', style: 'dim' },
+    { text: '▰▰', style: 'accent' },
+    { text: '▱▱▱', style: 'dim' },
+    { text: ' 45%', style: 'normal' },
+    { text: '  ·  ', style: 'dim' },
+    { text: 'mo ', style: 'dim' },
+    { text: '▰▰▰', style: 'accent' },
+    { text: '▱▱', style: 'dim' },
+    { text: ' 50%', style: 'normal' },
   ])
 
   const limited = parseUsage(RATE_LIMITED)
-  expect(usageText(limited)).toBe('Go 5h 100% · 7d 45% · mo 50%')
+  expect(usageText(limited)).toBe(ROW_LIMITED)
   expect(limited?.[0]).toEqual({ label: '5h', percent: 100, limited: true })
   expect(limited?.[1].limited).toBe(false)
 
@@ -76,9 +89,22 @@ test('parseUsage reads ok, rate-limited, and missing meters', () => {
       weekly: { status: 'ok', percent: 45.4 },
       monthly: { status: 'ok', percent: 49.6 },
     },
-  })))).toBe('Go 7d 45% · mo 50%')
+  })))).toBe('Go  7d ▰▰▱▱▱ 45%  ·  mo ▰▰▰▱▱ 50%')
   expect(usageText(parseUsage('{"usage":{}}'))).toBe('Go —')
   expect(usageText(null)).toBe('Go —')
+})
+
+test('meterCells fills five cells for 0, 19, 30, and 100 percent', () => {
+  expect(meterCells(0)).toEqual({ filled: '', empty: '▱▱▱▱▱' })
+  expect(meterCells(19)).toEqual({ filled: '▰', empty: '▱▱▱▱' })
+  expect(meterCells(30)).toEqual({ filled: '▰▰', empty: '▱▱▱' })
+  expect(meterCells(100)).toEqual({ filled: '▰▰▰▰▰', empty: '' })
+  expect(usageText([
+    { label: '5h', percent: 0, limited: false },
+    { label: '7d', percent: 19, limited: false },
+    { label: 'mo', percent: 30, limited: false },
+  ])).toBe('Go  5h ▱▱▱▱▱ 0%  ·  7d ▰▱▱▱▱ 19%  ·  mo ▰▰▱▱▱ 30%')
+  expect(usageText([{ label: '5h', percent: 100, limited: false }])).toBe('Go  5h ▰▰▰▰▰ 100%')
 })
 
 test('parseUsage rejects unexpected bodies', () => {
@@ -109,7 +135,20 @@ test('session.start fetches usage and the band shows the row with the key', asyn
   expect(requests[0].init.timeoutMs).toBe(10000)
 
   const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
-  expect(await ui.find({ type: 'Text', text: 'Go 5h 30% · 7d 45% · mo 50%' })).toBeDefined()
+  const row = await ui.find({ type: 'Text', text: ROW_OK })
+  expect(row).toBeDefined()
+  expect(row?.props.wrap).toBe('truncate-end')
+  expect(row?.props.maxLines).toBe(1)
+
+  const brand = await ui.find({ type: 'Text', text: /^Go$/ })
+  expect(brand?.props.color).toBe('claude')
+  expect(brand?.props.bold).toBe(true)
+  const label = await ui.find({ type: 'Text', text: /^5h $/ })
+  expect(label?.props.dimColor).toBe(true)
+  const filled = await ui.find({ type: 'Text', text: /^▰▰$/ })
+  expect(filled?.props.color).toBe('claude')
+  const empty = await ui.find({ type: 'Text', text: /^▱▱▱$/ })
+  expect(empty?.props.dimColor).toBe(true)
   await ui.unmount()
 })
 
@@ -123,11 +162,13 @@ test('a rate-limited meter stands out in red and bold', async ($, on) => {
   await $.session.start(START)
   await settle()
   const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
-  const limited = await ui.find({ type: 'Text', text: /^5h 100%$/ })
+  const limited = await ui.find({ type: 'Text', text: /^5h ▰▰▰▰▰ 100%$/ })
   expect(limited).toBeDefined()
   expect(limited?.props.color).toBe('red')
   expect(limited?.props.bold).toBe(true)
-  expect(await ui.find({ type: 'Text', text: 'Go 5h 100% · 7d 45% · mo 50%' })).toBeDefined()
+  const row = await ui.find({ type: 'Text', text: ROW_LIMITED })
+  expect(row).toBeDefined()
+  expect(row?.props.maxLines).toBe(1)
   await ui.unmount()
 })
 
@@ -146,6 +187,7 @@ test('missing key file renders the dim placeholder without fetching', async ($, 
   const row = await ui.find({ type: 'Text', text: 'Go —' })
   expect(row).toBeDefined()
   expect(row?.props.dimColor).toBe(true)
+  expect(row?.props.maxLines).toBe(1)
   await ui.unmount()
 })
 
@@ -269,19 +311,22 @@ test('ui.render fetches lazily, redraws when it lands, and honors the TTL', asyn
   // No session.start: the first draw kicks a fetch and redraws when it lands
   const first = await $.ui.mount({ ...BAND, surface: 'terminal' })
   expect(requests.length).toBe(1)
-  expect(await first.find({ type: 'Text', text: 'Go 5h 30% · 7d 45% · mo 50%' })).toBeDefined()
+  expect(await first.find({ type: 'Text', text: ROW_OK })).toBeDefined()
   await first.unmount()
 
   // Fresh cache: a new mount draws it without fetching
   const fresh = await $.ui.mount({ ...BAND, surface: 'desktop' })
   expect(requests.length).toBe(1)
-  expect(await fresh.find({ type: 'Text', text: 'Go 5h 30% · 7d 45% · mo 50%' })).toBeDefined()
+  expect(await fresh.find({ type: 'Text', text: ROW_OK })).toBeDefined()
   await fresh.unmount()
 
   // Past the 60 s TTL: the next draw kicks another fetch and redraws with it
   await clock.advance(61_000)
   const stale = await $.ui.mount({ ...BAND, surface: 'terminal' })
   expect(requests.length).toBe(2)
-  expect(await stale.find({ type: 'Text', text: 'Go 5h 60% · 7d 45% · mo 50%' })).toBeDefined()
+  expect(await stale.find({
+    type: 'Text',
+    text: 'Go  5h ▰▰▰▱▱ 60%  ·  7d ▰▰▱▱▱ 45%  ·  mo ▰▰▰▱▱ 50%',
+  })).toBeDefined()
   await stale.unmount()
 })

@@ -109,7 +109,7 @@ The repo root is a local Claude Code plugin marketplace (`deepseek-local`) with 
 The marketplace also ships `plugins/opencode-go-usage`, a small mod that draws one compact row above the prompt (Claude Desktop Code tab, terminal, VS Code) with your OpenCode Go usage limits:
 
 ```text
-Go 5h 30% · 7d 45% · mo 50%
+Go  5h ▰▰▱▱▱ 30%  ·  7d ▰▱▱▱▱ 19%  ·  mo ▰▰▱▱▱ 29%
 ```
 
 - **What it shows:** rolling 5-hour usage (`5h`), weekly usage (`7d`), and monthly usage (`mo`) as whole-number percents from `GET https://opencode.ai/inference/go/v1/usage` (Bearer auth). A meter whose `status` is `rate-limited` is drawn red and bold in the same row. Missing meters are skipped.
