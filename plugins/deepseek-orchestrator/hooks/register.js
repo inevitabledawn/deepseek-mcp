@@ -4,7 +4,7 @@
 
 import { OPENCODE_ICON_PNG } from './opencode-icon.js'
 import { ringSource } from './ring.js'
-import { KEY_SUFFIX, USAGE_URL, counterRuns, dividerRuns, meterTextRuns, parseUsage, placeholderRuns } from './usage.js'
+import { KEY_SUFFIX, USAGE_URL, counterRuns, dividerRuns, meterTextRuns, parseUsage, placeholderRuns, textLineRuns } from './usage.js'
 
 const TTL_MS = 60_000
 const FETCH_TIMEOUT_MS = 10_000
@@ -243,7 +243,8 @@ export function register(on, options) {
       const meters = cached && cached.ok ? cached.meters : null
       const meterList = Array.isArray(meters) && meters.length > 0 ? meters : null
       const hasWorkers = running > 0 || done > 0 || failed > 0
-      const counter = counterRuns({ running, done, failed })
+      const counts = { running, done, failed }
+      const counter = counterRuns(counts)
       const span = run => {
         switch (run.style) {
           case 'accent': return Text({ color: 'claude', bold: true, children: [run.text] })
@@ -262,38 +263,49 @@ export function register(on, options) {
         ...props,
         children: Array.isArray(children) ? children : [children],
       })
-      const children = [
-        Image({
-          source: { png: OPENCODE_ICON_PNG },
-          columns: 2,
-          rows: 1,
-          alt: 'OpenCode',
-        }),
-      ]
-      if (!meterList) {
-        children.push(lineText([...placeholderRuns(), ...counter].map(span), { dimColor: !hasWorkers }))
-      } else {
-        children.push(lineText('  '))
-        for (let i = 0; i < meterList.length; i++) {
-          const meter = meterList[i]
-          if (i > 0) children.push(lineText(dividerRuns().map(span)))
-          children.push(Image({
-            source: ringSource(meter.percent, meter.limited),
+      // Desktop draws inline pictures, so it gets the real OpenCode icon and donut ring Images.
+      if (e.surface === 'desktop') {
+        const children = [
+          Image({
+            source: { png: OPENCODE_ICON_PNG },
             columns: 2,
             rows: 1,
-            // Single-space alt: image-less surfaces still draw the adjacent label text,
-            // so a descriptive alt would duplicate the metric.
-            alt: ' ',
-          }))
-          children.push(lineText(meterTextRuns(meter).map(span)))
+            alt: 'OpenCode',
+          }),
+        ]
+        if (!meterList) {
+          children.push(lineText([...placeholderRuns(), ...counter].map(span), { dimColor: !hasWorkers }))
+        } else {
+          children.push(lineText('  '))
+          for (let i = 0; i < meterList.length; i++) {
+            const meter = meterList[i]
+            if (i > 0) children.push(lineText(dividerRuns().map(span)))
+            children.push(Image({
+              source: ringSource(meter.percent, meter.limited),
+              columns: 2,
+              rows: 1,
+              // Single-space alt: the adjacent label text carries the metric on any fallback.
+              alt: ' ',
+            }))
+            children.push(lineText(meterTextRuns(meter).map(span)))
+          }
+          if (counter.length > 0) children.push(lineText(counter.map(span)))
         }
-        if (counter.length > 0) children.push(lineText(counter.map(span)))
+        // Centered one-cell-tall row: nowrap + hidden overflow keep the sectors on a single line on
+        // every width; Image rows:1 and Text maxLines:1 are the height floor. size and mono are
+        // ignored by the terminal and keep the rings and spacing even in the Desktop app.
+        return Box({
+          flexDirection: 'row',
+          justifyContent: 'center',
+          alignItems: 'center',
+          flexWrap: 'nowrap',
+          width: '100%',
+          overflow: 'hidden',
+          children,
+        })
       }
-      // Centered one-cell-tall row: nowrap + hidden overflow keep the sectors on a single line on
-      // every surface and width; Image rows:1 and Text maxLines:1 are the height floor. size and
-      // mono are ignored by the terminal and keep the rings and spacing even in the Desktop app.
-      // Surfaces that cannot draw pictures show the dim alt text instead: "OpenCode" for the icon
-      // and a blank space for each ring, leaving the inline labels as the only metric text.
+      // Terminal, VS Code, mobile, and unknown surfaces: one pure-Text line with pie-chart glyphs
+      // and no Image leaves, so nothing falls back to alt text or blank picture boxes there.
       return Box({
         flexDirection: 'row',
         justifyContent: 'center',
@@ -301,7 +313,9 @@ export function register(on, options) {
         flexWrap: 'nowrap',
         width: '100%',
         overflow: 'hidden',
-        children,
+        children: [
+          lineText(textLineRuns(meterList, counts).map(span), { dimColor: !meterList && !hasWorkers }),
+        ],
       })
     } catch {
       return next(e)

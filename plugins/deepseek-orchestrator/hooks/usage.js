@@ -40,17 +40,10 @@ export function parseUsage(text) {
   return meters
 }
 
-// Text runs for one meter sector beside its ring: " 5h 30%" with a dim label
-// and plain percent, or the whole sector red and bold when rate-limited.
+// Text runs for one desktop sector beside its ring: just the dim label " 5h"
+// (the donut ring carries the percent), red and bold when rate-limited.
 export function meterTextRuns(meter) {
-  const value = meter.label + ' ' + meter.percent + '%'
-  if (meter.limited) {
-    return [{ text: ' ' + value, style: 'limited' }]
-  }
-  return [
-    { text: ' ' + meter.label + ' ', style: 'dim' },
-    { text: meter.percent + '%', style: 'normal' },
-  ]
+  return [{ text: ' ' + meter.label, style: meter.limited ? 'limited' : 'dim' }]
 }
 
 // Text runs for the vertical sector separator between two meters.
@@ -95,5 +88,50 @@ export function counterRuns(counts) {
       { text: String(failed) + ' failed', style: 'danger' },
     )
   }
+  return runs
+}
+
+const PIE_GLYPHS = ['○', '◔', '◑', '◕', '●']
+
+// Rounded-to-nearest-25 pie glyph for a percent: ○ 0-12, ◔ 13-37, ◑ 38-62,
+// ◕ 63-87, ● 88-100.
+export function pieGlyph(percent) {
+  const safe = Number.isFinite(percent) ? percent : 0
+  const clamped = Math.min(100, Math.max(0, safe))
+  return PIE_GLYPHS[Math.min(4, Math.max(0, Math.round(clamped / 25)))]
+}
+
+// Text runs for one terminal sector: "5h ◔ 2%" (dim label, accent+bold glyph,
+// plain percent; the 0% glyph stays dim) or the whole sector red and bold
+// when rate-limited.
+export function textMeterRuns(meter) {
+  const glyph = pieGlyph(meter.percent)
+  if (meter.limited) {
+    return [{ text: meter.label + ' ' + glyph + ' ' + meter.percent + '%', style: 'limited' }]
+  }
+  return [
+    { text: meter.label, style: 'dim' },
+    { text: ' ', style: 'normal' },
+    { text: glyph, style: meter.percent > 0 ? 'accent' : 'dim' },
+    { text: ' ' + meter.percent + '%', style: 'normal' },
+  ]
+}
+
+// Text runs for the whole terminal band line: dim "OpenCode" brand, each
+// sector separated by a dim │, or "  —" when there is no usage; counter runs
+// append at the end.
+export function textLineRuns(meters, counts) {
+  const runs = [{ text: 'OpenCode', style: 'dim' }]
+  const list = Array.isArray(meters) && meters.length > 0 ? meters : null
+  if (!list) {
+    runs.push({ text: '  —', style: 'dim' })
+  } else {
+    for (let i = 0; i < list.length; i++) {
+      if (i === 0) runs.push({ text: '  ', style: 'normal' })
+      else runs.push(...dividerRuns())
+      runs.push(...textMeterRuns(list[i]))
+    }
+  }
+  runs.push(...counterRuns(counts))
   return runs
 }

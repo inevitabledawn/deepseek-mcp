@@ -1,7 +1,16 @@
 import { expect, mock, test } from 'claude-code/testing'
 import { OPENCODE_ICON_PNG } from '../hooks/opencode-icon.js'
 import { RING_SIZE, ringSource } from '../hooks/ring.js'
-import { counterRuns, dividerRuns, meterTextRuns, parseUsage, placeholderRuns } from '../hooks/usage.js'
+import {
+  counterRuns,
+  dividerRuns,
+  meterTextRuns,
+  parseUsage,
+  pieGlyph,
+  placeholderRuns,
+  textLineRuns,
+  textMeterRuns,
+} from '../hooks/usage.js'
 
 const MCP_OK = {
   content: [
@@ -26,6 +35,14 @@ const RATE_LIMITED = JSON.stringify({
     rolling: { status: 'rate-limited', percent: 100, resetsAt: '2026-12-17T20:00:00Z' },
     weekly: { status: 'ok', percent: 45, resetsAt: '2026-12-22T00:00:00Z' },
     monthly: { status: 'ok', percent: 50, resetsAt: '2027-01-01T00:00:00Z' },
+  },
+})
+
+const USAGE_ZERO = JSON.stringify({
+  usage: {
+    rolling: { status: 'ok', percent: 0 },
+    weekly: { status: 'ok', percent: 13 },
+    monthly: { status: 'ok', percent: 88 },
   },
 })
 
@@ -54,6 +71,12 @@ const METERS_OK = [
   { label: '7d', percent: 45 },
   { label: 'mo', percent: 50 },
 ]
+
+// Terminal line for 30% (◔), 45% (◑), 50% (◑).
+const TERMINAL_OK = 'OpenCode  5h ◔ 30%  │  7d ◑ 45%  │  mo ◑ 50%'
+const TERMINAL_LIMITED = 'OpenCode  5h ● 100%  │  7d ◑ 45%  │  mo ◑ 50%'
+const TERMINAL_60 = 'OpenCode  5h ◑ 60%  │  7d ◑ 45%  │  mo ◑ 50%'
+const GLYPHS = ['○', '◔', '◑', '◕', '●']
 
 type Surface = 'terminal' | 'desktop'
 type MeterSpec = { label: string; percent: number; limited?: boolean }
@@ -128,6 +151,10 @@ function collectNodes(node: any, predicate: (node: any) => boolean, out: any[] =
   return out
 }
 
+function glyphSpans(tree: any) {
+  return collectNodes(tree, node => node.type === 'Text' && GLYPHS.includes(aggregateText(node)))
+}
+
 // Asserts the centered, single-line band Box: nowrap + hidden overflow, no height/padding/margin.
 function expectBandBox(tree: any) {
   expect(tree.type).toBe('Box')
@@ -146,7 +173,7 @@ function expectBandBox(tree: any) {
   return tree.children as any[]
 }
 
-function expectIcon(child: any) {
+function expectDesktopIcon(child: any) {
   expect(child.type).toBe('Image')
   expect(child.children).toBeUndefined()
   expect(child.props.columns).toBe(2)
@@ -164,7 +191,6 @@ function expectRingImage(child: any, percent: number, limited = false) {
   expect(child.children).toBeUndefined()
   expect(child.props.columns).toBe(2)
   expect(child.props.rows).toBe(1)
-  // Single-space alt keeps image-less terminal fallback from duplicating the adjacent label text.
   expect(child.props.alt).toBe(' ')
   expect(Object.keys(child.props.source).sort()).toEqual(['height', 'rgba', 'width'])
   expect(child.props.source.width).toBe(RING_SIZE)
@@ -173,11 +199,11 @@ function expectRingImage(child: any, percent: number, limited = false) {
   expect(decodeBase64(child.props.source.rgba).length).toBe(RING_SIZE * RING_SIZE * 4)
 }
 
-// Asserts one band Text child: one line, footnote/mono/tabular styling, truncating wrap on terminal.
-function expectLineText(child: any, expectedText: string, surface: Surface = 'terminal') {
+// Desktop Text child: one line, footnote/mono/tabular; its surface table drops wrap and keeps maxLines.
+function expectDesktopText(child: any, expectedText: string) {
   expect(child.type).toBe('Text')
   expect(child.props.maxLines).toBe(1)
-  expect(child.props.wrap).toBe(surface === 'terminal' ? 'truncate-end' : undefined)
+  expect(child.props.wrap).toBeUndefined()
   expect(child.props.size).toBe('footnote')
   expect(child.props.mono).toBe(true)
   expect(child.props.tabular).toBe(true)
@@ -185,48 +211,61 @@ function expectLineText(child: any, expectedText: string, surface: Surface = 'te
   return child
 }
 
-// Validates the centered usage band: icon first, then each sector's ring and " label percent%" Text,
-// dim │ dividers between sectors, and the optional counter Text. Every leaf is exactly one row tall.
-async function expectUsageBand(
-  ui: any,
-  meters: MeterSpec[],
-  options: { counter?: string; surface?: Surface } = {},
-) {
-  const surface = options.surface ?? 'terminal'
+// Desktop band: centered icon + one ring per meter, label-only Text (" 5h"), dim │ dividers, counter.
+// There is no percent text anywhere in the desktop tree — the ring carries the value.
+async function expectDesktopBand(ui: any, meters: MeterSpec[], options: { counter?: string } = {}) {
   const tree: any = await ui.drawn()
   const children = expectBandBox(tree)
   expect(children).toHaveLength(2 + meters.length * 2 + (meters.length - 1) + (options.counter ? 1 : 0))
   expect(children.filter(child => child.type === 'Image')).toHaveLength(meters.length + 1)
-  expectIcon(children[0])
-  expectLineText(children[1], '  ', surface)
+  expectDesktopIcon(children[0])
+  expectDesktopText(children[1], '  ')
   let index = 2
   for (let i = 0; i < meters.length; i++) {
     const meter = meters[i]
-    if (i > 0) expectLineText(children[index++], '  │  ', surface)
+    if (i > 0) expectDesktopText(children[index++], '  │  ')
     expectRingImage(children[index++], meter.percent, !!meter.limited)
-    expectLineText(children[index++], ` ${meter.label} ${meter.percent}%`, surface)
+    expectDesktopText(children[index++], ' ' + meter.label)
   }
-  if (options.counter) expectLineText(children[index++], options.counter, surface)
+  if (options.counter) expectDesktopText(children[index++], options.counter)
   for (const child of children) {
     if (child.type === 'Image') expect(child.props.rows).toBe(1)
     else expect(child.props.maxLines).toBe(1)
   }
+  // No Text node anywhere in the desktop tree carries a percent sign.
+  const everyText = collectNodes(tree, node => node.type === 'Text')
+  expect(everyText.some(node => aggregateText(node).includes('%'))).toBe(false)
   return { tree, children }
 }
 
-// Validates the no-usage band: the icon, then one dim Text (" —" plus any counter).
-async function expectPlaceholderBand(
-  ui: any,
-  options: { counter?: string; surface?: Surface; dim?: boolean } = {},
-) {
-  const surface = options.surface ?? 'terminal'
+// Desktop no-usage band: the icon, then one Text (" —").
+async function expectDesktopPlaceholderBand(ui: any, options: { dim?: boolean } = {}) {
   const tree: any = await ui.drawn()
   const children = expectBandBox(tree)
   expect(children).toHaveLength(2)
-  expectIcon(children[0])
-  const text = expectLineText(children[1], ` —${options.counter ?? ''}`, surface)
+  expectDesktopIcon(children[0])
+  const text = expectDesktopText(children[1], ' —')
   if (options.dim !== undefined) expect(text.props.dimColor).toBe(options.dim)
   return { tree, children, text }
+}
+
+// Terminal band: centered Box with a single pure-Text line, no Image leaves at all.
+async function expectTerminalBand(ui: any, expectedText: string, options: { dim?: boolean } = {}) {
+  const tree: any = await ui.drawn()
+  const children = expectBandBox(tree)
+  expect(children).toHaveLength(1)
+  expect(children.filter(child => child.type === 'Image')).toHaveLength(0)
+  expect(collectNodes(tree, node => node.type === 'Image')).toEqual([])
+  const text = children[0]
+  expect(text.type).toBe('Text')
+  expect(text.props.maxLines).toBe(1)
+  expect(text.props.wrap).toBe('truncate-end')
+  expect(text.props.size).toBe('footnote')
+  expect(text.props.mono).toBe(true)
+  expect(text.props.tabular).toBe(true)
+  expect(aggregateText(text)).toBe(expectedText)
+  if (options.dim !== undefined) expect(text.props.dimColor).toBe(options.dim)
+  return { tree, text }
 }
 
 test('Agent call is routed to the deepseek MCP tool', async ($, on) => {
@@ -398,15 +437,35 @@ test('ring colors: coral arc normally, red arc and red track when rate-limited',
   expect(pixelAt(decodeBase64(ringSource(0).rgba), 8, 1)).toEqual({ r: 217, g: 119, b: 87, a: 36 })
 })
 
-test('sector text runs build the dim label, plain percent, divider, placeholder, and counter', () => {
+test('pieGlyph rounds percent to five pie levels at the exact boundaries', () => {
+  for (const [percent, glyph] of [
+    [0, '○'],
+    [12, '○'],
+    [13, '◔'],
+    [37, '◔'],
+    [38, '◑'],
+    [62, '◑'],
+    [63, '◕'],
+    [87, '◕'],
+    [88, '●'],
+    [100, '●'],
+  ] as const) {
+    expect(pieGlyph(percent)).toBe(glyph)
+  }
+  expect(pieGlyph(-5)).toBe('○')
+  expect(pieGlyph(150)).toBe('●')
+  expect(pieGlyph(NaN)).toBe('○')
+})
+
+test('text runs build the desktop labels, dividers, and the terminal pie-glyph line', () => {
   const text = (runs: { text: string }[]) => runs.map(run => run.text).join('')
+
+  // Desktop sector: label only, no percent text.
   expect(meterTextRuns({ label: '5h', percent: 30, limited: false })).toEqual([
-    { text: ' 5h ', style: 'dim' },
-    { text: '30%', style: 'normal' },
+    { text: ' 5h', style: 'dim' },
   ])
-  expect(text(meterTextRuns({ label: '5h', percent: 30, limited: false }))).toBe(' 5h 30%')
   expect(meterTextRuns({ label: '5h', percent: 100, limited: true })).toEqual([
-    { text: ' 5h 100%', style: 'limited' },
+    { text: ' 5h', style: 'limited' },
   ])
   expect(dividerRuns()).toEqual([
     { text: '  ', style: 'normal' },
@@ -415,6 +474,33 @@ test('sector text runs build the dim label, plain percent, divider, placeholder,
   ])
   expect(text(dividerRuns())).toBe('  │  ')
   expect(placeholderRuns()).toEqual([{ text: ' —', style: 'dim' }])
+
+  // Terminal sector: label, pie glyph (dim at 0%, accent otherwise), percent.
+  expect(textMeterRuns({ label: '5h', percent: 30, limited: false })).toEqual([
+    { text: '5h', style: 'dim' },
+    { text: ' ', style: 'normal' },
+    { text: '◔', style: 'accent' },
+    { text: ' 30%', style: 'normal' },
+  ])
+  expect(textMeterRuns({ label: '5h', percent: 0, limited: false })).toEqual([
+    { text: '5h', style: 'dim' },
+    { text: ' ', style: 'normal' },
+    { text: '○', style: 'dim' },
+    { text: ' 0%', style: 'normal' },
+  ])
+  expect(textMeterRuns({ label: '5h', percent: 100, limited: true })).toEqual([
+    { text: '5h ● 100%', style: 'limited' },
+  ])
+
+  const meters = [
+    { label: '5h', percent: 30, limited: false },
+    { label: '7d', percent: 45, limited: false },
+    { label: 'mo', percent: 50, limited: false },
+  ]
+  expect(text(textLineRuns(meters, { running: 0, done: 0, failed: 0 }))).toBe(TERMINAL_OK)
+  expect(text(textLineRuns(meters, { running: 1, done: 0, failed: 0 }))).toBe(`${TERMINAL_OK}  ·  1 running`)
+  expect(text(textLineRuns(null, {}))).toBe('OpenCode  —')
+  expect(text(textLineRuns([], { running: 0, done: 2, failed: 1 }))).toBe('OpenCode  —  ·  2 done  ·  1 failed')
 })
 
 test('counterRuns formats running, done, and failed and is empty when idle', () => {
@@ -445,7 +531,7 @@ test('counterRuns formats running, done, and failed and is empty when idle', () 
   expect(text(counterRuns({ running: 2, done: 5, failed: 1 }))).toBe('  ·  2 running  ·  5 done  ·  1 failed')
 })
 
-test('session.start fetches usage and the band shows the centered ring row with the key', async ($, on) => {
+test('session.start fetches usage; terminal draws the pie-glyph line and desktop the ring row with the key', async ($, on) => {
   mock.clock(on, { now: 1000 })
   mock.env(on, { HOME: '/home/tester' })
   const requests: any[] = []
@@ -461,32 +547,45 @@ test('session.start fetches usage and the band shows the centered ring row with 
   expect(requests[0].init.headers.Authorization).toBe('Bearer oc_sk_test')
   expect(requests[0].init.timeoutMs).toBe(10000)
 
-  const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
-  const { tree, children } = await expectUsageBand(ui, METERS_OK)
-  // Four Image leaves: the OpenCode icon at the far left, then one ring per meter whose blank alt
-  // adds no duplicate metric text on image-less terminals.
-  const images = children.filter(child => child.type === 'Image')
+  // Terminal: a single pure-Text line, zero Image leaves, centered Box.
+  const terminal = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  const line = await expectTerminalBand(terminal, TERMINAL_OK, { dim: false })
+  const brand = collectNodes(line.tree, node => node.type === 'Text' && aggregateText(node) === 'OpenCode')
+  expect(brand.length).toBe(1)
+  expect(brand[0].props.dimColor).toBe(true)
+  for (const label of ['5h', '7d', 'mo']) {
+    const spans = collectNodes(line.tree, node => node.type === 'Text' && aggregateText(node) === label)
+    expect(spans.length).toBe(1)
+    expect(spans[0].props.dimColor).toBe(true)
+  }
+  const glyphs = glyphSpans(line.tree)
+  expect(glyphs.map(node => aggregateText(node))).toEqual(['◔', '◑', '◑'])
+  expect(glyphs.every(node => node.props.color === 'claude' && node.props.bold === true)).toBe(true)
+  expect(line.text.children).toContain(' 30%')
+  expect(line.text.children).toContain(' 45%')
+  expect(line.text.children).toContain(' 50%')
+  const dividers = collectNodes(line.tree, node => node.type === 'Text' && aggregateText(node) === '│')
+  expect(dividers.length).toBe(2)
+  expect(dividers.every(node => node.props.dimColor === true)).toBe(true)
+  await terminal.unmount()
+
+  // Desktop: same cached data, now the centered icon + donut ring Images with label-only text.
+  const desktop = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  expect(requests.length).toBe(1)
+  const band = await expectDesktopBand(desktop, METERS_OK)
+  const images = band.children.filter(child => child.type === 'Image')
   expect(images.map(image => image.props.alt)).toEqual(['OpenCode', ' ', ' ', ' '])
-
-  // Sector texts: dim "5h" label, plain "30%" percent, dim │ dividers.
-  const label = collectNodes(tree, node => node.type === 'Text' && aggregateText(node) === ' 5h ')
+  const label = collectNodes(band.tree, node =>
+    node.type === 'Text' && aggregateText(node) === ' 5h' && node.props.dimColor === true)
   expect(label.length).toBe(1)
-  expect(label[0].props.dimColor).toBe(true)
-  const percent = children[3].children[1]
-  expect(percent).toBe('30%')
-  const divider = collectNodes(tree, node => node.type === 'Text' && aggregateText(node) === '│')
-  expect(divider.length).toBe(2)
-  expect(divider.every(node => node.props.dimColor === true)).toBe(true)
-
-  // First ring: coral, filled on the right side of 12 o'clock, empty hole.
-  const ring30 = decodeBase64(children[2].props.source.rgba)
+  const ring30 = decodeBase64(band.children[2].props.source.rgba)
   expect(pixelAt(ring30, 8, 1).a).toBe(255)
   expect(pixelAt(ring30, 7, 1).a).toBeLessThanOrEqual(40)
   expect(pixelAt(ring30, 8, 8).a).toBe(0)
-  await ui.unmount()
+  await desktop.unmount()
 })
 
-test('a rate-limited meter draws a red ring and red bold sector text', async ($, on) => {
+test('a rate-limited meter draws a red ring and red bold label on desktop, red bold sector text on terminal', async ($, on) => {
   mock.clock(on, { now: 1000 })
   mock.env(on, { HOME: '/home/tester' })
   stubKey(on, 'oc_sk_test')
@@ -495,26 +594,63 @@ test('a rate-limited meter draws a red ring and red bold sector text', async ($,
 
   await $.session.start(START)
   await settle()
-  const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
-  const { tree, children } = await expectUsageBand(ui, [
+  const meters = [
     { label: '5h', percent: 100, limited: true },
     { label: '7d', percent: 45 },
     { label: 'mo', percent: 50 },
-  ])
-  const redRing = accentPixels(decodeBase64(children[2].props.source.rgba))
+  ]
+
+  const desktop = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  const band = await expectDesktopBand(desktop, meters)
+  const redRing = accentPixels(decodeBase64(band.children[2].props.source.rgba))
   expect(redRing.length).toBeGreaterThan(0)
   expect(redRing.every(p => [p.r, p.g, p.b].join(',') === RED.join(','))).toBe(true)
-  const limitedSpan = collectNodes(tree, node =>
-    node.type === 'Text' && aggregateText(node) === ' 5h 100%' && node.props.color === 'red')
+  const limitedLabel = collectNodes(band.tree, node =>
+    node.type === 'Text' && aggregateText(node) === ' 5h' && node.props.color === 'red')
+  expect(limitedLabel.length).toBe(1)
+  expect(limitedLabel[0].props.bold).toBe(true)
+  const normalLabel = collectNodes(band.tree, node =>
+    node.type === 'Text' && aggregateText(node) === ' 7d' && node.props.dimColor === true)
+  expect(normalLabel.length).toBe(1)
+  const coralRing = accentPixels(decodeBase64(band.children[5].props.source.rgba))
+  expect(coralRing.every(p => [p.r, p.g, p.b].join(',') === CORAL.join(','))).toBe(true)
+  await desktop.unmount()
+
+  const terminal = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  const line = await expectTerminalBand(terminal, TERMINAL_LIMITED, { dim: false })
+  const limitedSpan = collectNodes(line.tree, node =>
+    node.type === 'Text' && aggregateText(node) === '5h ● 100%' && node.props.color === 'red')
   expect(limitedSpan.length).toBe(1)
   expect(limitedSpan[0].props.bold).toBe(true)
-  // The other rings stay coral.
-  const coralRing = accentPixels(decodeBase64(children[5].props.source.rgba))
-  expect(coralRing.every(p => [p.r, p.g, p.b].join(',') === CORAL.join(','))).toBe(true)
+  const normalGlyphs = glyphSpans(line.tree)
+  expect(normalGlyphs.map(node => aggregateText(node))).toEqual(['◑', '◑'])
+  expect(normalGlyphs.every(node => node.props.color === 'claude' && node.props.bold === true)).toBe(true)
+  await terminal.unmount()
+})
+
+test('zero-percent terminal meter draws a dim empty glyph while nonzero glyphs are accent bold', async ($, on) => {
+  mock.clock(on, { now: 1000 })
+  mock.env(on, { HOME: '/home/tester' })
+  stubKey(on, 'oc_sk_test')
+  stubUsage(on, USAGE_ZERO)
+  on('session.start', () => ({ cwd: '/work' }))
+
+  await $.session.start(START)
+  await settle()
+  const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  await expectTerminalBand(ui, 'OpenCode  5h ○ 0%  │  7d ◔ 13%  │  mo ● 88%', { dim: false })
+  const glyphs = glyphSpans(await ui.drawn())
+  expect(glyphs.map(node => aggregateText(node))).toEqual(['○', '◔', '●'])
+  expect(glyphs[0].props.dimColor).toBe(true)
+  expect(glyphs[0].props.color).toBeUndefined()
+  for (const glyph of glyphs.slice(1)) {
+    expect(glyph.props.color).toBe('claude')
+    expect(glyph.props.bold).toBe(true)
+  }
   await ui.unmount()
 })
 
-test('missing key file renders the dim placeholder without fetching', async ($, on) => {
+test('missing key file renders the dim placeholder without fetching on both surfaces', async ($, on) => {
   mock.clock(on, { now: 1000 })
   mock.env(on, { HOME: '/home/tester' })
   const requests: any[] = []
@@ -525,10 +661,16 @@ test('missing key file renders the dim placeholder without fetching', async ($, 
   await $.session.start(START)
   await settle()
   expect(requests.length).toBe(0)
-  const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
-  await expectPlaceholderBand(ui, { dim: true })
-  expect(JSON.stringify(await ui.drawn())).not.toContain('Go')
-  await ui.unmount()
+
+  const terminal = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  await expectTerminalBand(terminal, 'OpenCode  —', { dim: true })
+  expect(JSON.stringify(await terminal.drawn())).not.toContain('Go')
+  await terminal.unmount()
+
+  const desktop = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  await expectDesktopPlaceholderBand(desktop, { dim: true })
+  await desktop.unmount()
+  expect(requests.length).toBe(0)
 })
 
 for (const [name, body] of [
@@ -552,7 +694,7 @@ for (const [name, body] of [
     await $.session.start(START)
     await settle()
     const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
-    await expectPlaceholderBand(ui, { dim: true })
+    await expectTerminalBand(ui, 'OpenCode  —', { dim: true })
     await ui.unmount()
   })
 }
@@ -567,7 +709,7 @@ test('network failure renders the dim placeholder', async ($, on) => {
   await $.session.start(START)
   await settle()
   const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
-  await expectPlaceholderBand(ui, { dim: true })
+  await expectTerminalBand(ui, 'OpenCode  —', { dim: true })
   await ui.unmount()
 })
 
@@ -600,17 +742,19 @@ test('worker env skips fetching, drawing, and the worker counter', async ($, on)
   expect(out).toEqual({ result: 'native agent ran' })
   expect(mcpCalls).toBe(0)
 
-  const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
-  expect(await ui.keepsBeneath()).toBe(true)
-  expect(await ui.find({ type: 'Text' })).toBeUndefined()
-  expect(await ui.find({ type: 'Image' })).toBeUndefined()
+  for (const surface of ['terminal', 'desktop'] as const) {
+    const ui = await $.ui.mount({ ...BAND, surface })
+    expect(await ui.keepsBeneath()).toBe(true)
+    expect(await ui.find({ type: 'Text' })).toBeUndefined()
+    expect(await ui.find({ type: 'Image' })).toBeUndefined()
+    await ui.unmount()
+  }
   await settle()
   expect(requests.length).toBe(0)
   expect(reads).toBe(0)
-  await ui.unmount()
 })
 
-test('ui.render fetches lazily, redraws when it lands, and honors the TTL', async ($, on) => {
+test('ui.render fetches lazily, redraws when it lands, and honors the TTL on both surfaces', async ($, on) => {
   const clock = mock.clock(on, { now: 1000 })
   mock.env(on, { HOME: '/home/tester' })
   const requests: any[] = []
@@ -631,23 +775,23 @@ test('ui.render fetches lazily, redraws when it lands, and honors the TTL', asyn
     return { value: { status: 200, ok: true, headers: {}, text } }
   })
 
-  // No session.start: the first draw kicks a fetch and redraws when it lands
-  const first = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  // No session.start: the first desktop draw kicks a fetch and redraws when it lands
+  const first = await $.ui.mount({ ...BAND, surface: 'desktop' })
   expect(requests.length).toBe(1)
-  await expectUsageBand(first, METERS_OK)
+  await expectDesktopBand(first, METERS_OK)
   await first.unmount()
 
-  // Fresh cache: a new mount draws it without fetching; Desktop gets the same centered tree
-  const fresh = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  // Fresh cache: a terminal mount draws the text line without fetching
+  const fresh = await $.ui.mount({ ...BAND, surface: 'terminal' })
   expect(requests.length).toBe(1)
-  await expectUsageBand(fresh, METERS_OK, { surface: 'desktop' })
+  await expectTerminalBand(fresh, TERMINAL_OK, { dim: false })
   await fresh.unmount()
 
-  // Past the 60 s TTL: the next draw kicks another fetch and redraws with it
+  // Past the 60 s TTL: the next desktop draw kicks another fetch and redraws with it
   await clock.advance(61_000)
-  const stale = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  const stale = await $.ui.mount({ ...BAND, surface: 'desktop' })
   expect(requests.length).toBe(2)
-  await expectUsageBand(stale, [
+  await expectDesktopBand(stale, [
     { label: '5h', percent: 60 },
     { label: '7d', percent: 45 },
     { label: 'mo', percent: 50 },
@@ -679,7 +823,7 @@ test('turn.complete refreshes, skipping subagent turns, and dedupes in-flight fe
   expect(requests.length).toBe(2)
 })
 
-test('a running worker shows in the band and turns into done when it completes', async ($, on) => {
+test('a running worker shows in the terminal line and turns into done when it completes', async ($, on) => {
   mock.clock(on, { now: 1000 })
   mock.env(on, { HOME: '/home/tester' })
   stubKey(on, 'oc_sk_test')
@@ -696,9 +840,7 @@ test('a running worker shows in the band and turns into done when it completes',
   await $.session.start(START)
   await settle()
   const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
-  await expectUsageBand(ui, METERS_OK)
-  const idle = await ui.drawn()
-  expect(collectNodes(idle, node => node.type === 'Text' && /running|done|failed/.test(aggregateText(node)))).toEqual([])
+  await expectTerminalBand(ui, TERMINAL_OK, { dim: false })
 
   const pending = $.tool.call({
     tool: 'Agent',
@@ -707,7 +849,7 @@ test('a running worker shows in the band and turns into done when it completes',
     subagent_type: 'general-purpose',
   })
   await settle()
-  const running = await expectUsageBand(ui, METERS_OK, { counter: '  ·  1 running' })
+  const running = await expectTerminalBand(ui, `${TERMINAL_OK}  ·  1 running`, { dim: false })
   const runningNumber = collectNodes(running.tree, node =>
     node.type === 'Text' && aggregateText(node) === '1' && node.props.color === 'claude')
   expect(runningNumber.length).toBe(1)
@@ -719,9 +861,12 @@ test('a running worker shows in the band and turns into done when it completes',
   const out = await pending
   expect((out.result as any).status).toBe('completed')
   await settle()
-  const done = await expectUsageBand(ui, METERS_OK, { counter: '  ·  1 done' })
+  const done = await expectTerminalBand(ui, `${TERMINAL_OK}  ·  1 done`, { dim: false })
   const doneLabel = collectNodes(done.tree, node => node.type === 'Text' && aggregateText(node) === ' done')
   expect(doneLabel[0].props.dimColor).toBe(true)
+  const accentNumber = collectNodes(done.tree, node =>
+    node.type === 'Text' && aggregateText(node) === '1' && node.props.color === 'claude')
+  expect(accentNumber.length).toBe(0)
   await ui.unmount()
 })
 
@@ -743,7 +888,7 @@ test('two parallel workers show as two running, then two done', async ($, on) =>
   await $.session.start(START)
   await settle()
   const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
-  await expectPlaceholderBand(ui, { dim: true })
+  await expectTerminalBand(ui, 'OpenCode  —', { dim: true })
 
   const pending = [
     $.tool.call({ tool: 'Agent', description: 'a', prompt: 'do a' }),
@@ -751,7 +896,7 @@ test('two parallel workers show as two running, then two done', async ($, on) =>
   ]
   await settle()
   expect(calls).toBe(2)
-  const running = await expectPlaceholderBand(ui, { counter: '  ·  2 running', dim: false })
+  const running = await expectTerminalBand(ui, 'OpenCode  —  ·  2 running', { dim: false })
   const runningNumber = collectNodes(running.tree, node =>
     node.type === 'Text' && aggregateText(node) === '2' && node.props.color === 'claude')
   expect(runningNumber.length).toBe(1)
@@ -763,13 +908,13 @@ test('two parallel workers show as two running, then two done', async ($, on) =>
   const outs = await Promise.all(pending)
   for (const out of outs) expect((out.result as any).status).toBe('completed')
   await settle()
-  const done = await expectPlaceholderBand(ui, { counter: '  ·  2 done', dim: false })
+  const done = await expectTerminalBand(ui, 'OpenCode  —  ·  2 done', { dim: false })
   const doneLabel = collectNodes(done.tree, node => node.type === 'Text' && aggregateText(node) === ' done')
   expect(doneLabel[0].props.dimColor).toBe(true)
   await ui.unmount()
 })
 
-test('a failed worker shows as failed in red and bold', async ($, on) => {
+test('a failed worker shows as failed in red and bold on both surfaces', async ($, on) => {
   mock.clock(on, { now: 1000 })
   mock.env(on, { HOME: '/home/tester' })
   stubKey(on, 'oc_sk_test')
@@ -779,16 +924,24 @@ test('a failed worker shows as failed in red and bold', async ($, on) => {
 
   await $.session.start(START)
   await settle()
-  const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
   const out = await $.tool.call({ tool: 'Agent', description: 'd', prompt: 'do x' })
   expect(out.deny).toContain('DeepSeek worker failed')
-  await settle()
-  const failed = await expectUsageBand(ui, METERS_OK, { counter: '  ·  1 failed' })
-  const failedSpan = collectNodes(failed.tree, node =>
+
+  const desktop = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  const band = await expectDesktopBand(desktop, METERS_OK, { counter: '  ·  1 failed' })
+  const desktopFailed = collectNodes(band.tree, node =>
     node.type === 'Text' && aggregateText(node) === '1 failed' && node.props.color === 'red')
-  expect(failedSpan.length).toBe(1)
-  expect(failedSpan[0].props.bold).toBe(true)
-  await ui.unmount()
+  expect(desktopFailed.length).toBe(1)
+  expect(desktopFailed[0].props.bold).toBe(true)
+  await desktop.unmount()
+
+  const terminal = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  const line = await expectTerminalBand(terminal, `${TERMINAL_OK}  ·  1 failed`, { dim: false })
+  const terminalFailed = collectNodes(line.tree, node =>
+    node.type === 'Text' && aggregateText(node) === '1 failed' && node.props.color === 'red')
+  expect(terminalFailed.length).toBe(1)
+  expect(terminalFailed[0].props.bold).toBe(true)
+  await terminal.unmount()
 })
 
 for (const [name, stub] of [
@@ -804,7 +957,7 @@ for (const [name, stub] of [
     const out = await $.tool.call({ tool: 'Agent', description: 'd', prompt: 'do x' })
     expect(out.deny).toContain('DeepSeek worker')
     const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
-    await expectPlaceholderBand(ui, { counter: '  ·  1 failed', dim: false })
+    await expectTerminalBand(ui, 'OpenCode  —  ·  1 failed', { dim: false })
     await ui.unmount()
   })
 }
@@ -828,7 +981,7 @@ test('failed and done counters combine, and the count stays after another call',
   await $.tool.call({ tool: 'Agent', description: 'b', prompt: 'do b' })
 
   const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
-  await expectPlaceholderBand(ui, { counter: '  ·  1 done  ·  1 failed', dim: false })
+  await expectTerminalBand(ui, 'OpenCode  —  ·  1 done  ·  1 failed', { dim: false })
   await ui.unmount()
 })
 
