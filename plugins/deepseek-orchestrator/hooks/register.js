@@ -2,6 +2,7 @@
 // `deepseek` MCP server, add the worker-orchestration system prompt section,
 // and draw the OpenCode Go usage limits plus a live worker counter above the prompt.
 
+import { OPENCODE_ICON_PNG } from './opencode-icon.js'
 import { KEY_SUFFIX, USAGE_URL, bandRuns, parseUsage } from './usage.js'
 
 const TTL_MS = 60_000
@@ -237,13 +238,12 @@ export function register(on, options) {
       if (!cached || (await $.clock.now()) - cached.at > TTL_MS) {
         kickRefresh($)
       }
-      const { Box, Text } = $.ui.resolve(e)
+      const { Box, Image, Text } = $.ui.resolve(e)
       const meters = cached && cached.ok ? cached.meters : null
       const hasUsage = Array.isArray(meters) && meters.length > 0
       const hasWorkers = running > 0 || done > 0 || failed > 0
       const span = run => {
         switch (run.style) {
-          case 'brand': return Text({ color: 'claude', bold: true, children: [run.text] })
           case 'accent': return Text({ color: 'claude', bold: true, children: [run.text] })
           case 'dim': return Text({ dimColor: true, children: [run.text] })
           case 'limited':
@@ -251,12 +251,19 @@ export function register(on, options) {
           default: return run.text
         }
       }
-      // Full-width row keeps the line left-aligned on every surface; the single Text row is the height floor.
-      // size and mono are ignored by the terminal and keep the gauge even in the Desktop app.
+      // Full-width row keeps the icon and line left-aligned on every surface; Image rows:1 and the
+      // single Text row keep it one cell tall. size and mono are ignored by the terminal and keep
+      // the gauge even in the Desktop app. Unsupported surfaces draw the Image's dim alt text.
       return Box({
         flexDirection: 'row',
         width: '100%',
         children: [
+          Image({
+            source: { png: OPENCODE_ICON_PNG },
+            columns: 2,
+            rows: 1,
+            alt: 'OpenCode',
+          }),
           Text({
             dimColor: !hasUsage && !hasWorkers,
             size: 'footnote',

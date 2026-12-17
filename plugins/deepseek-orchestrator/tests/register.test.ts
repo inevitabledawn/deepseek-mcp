@@ -1,4 +1,5 @@
 import { expect, mock, test } from 'claude-code/testing'
+import { OPENCODE_ICON_PNG } from '../hooks/opencode-icon.js'
 import { bandRuns, counterRuns, meterCells, parseUsage, usageRuns, usageText } from '../hooks/usage.js'
 
 const MCP_OK = {
@@ -27,11 +28,10 @@ const RATE_LIMITED = JSON.stringify({
   },
 })
 
-const ICON = '▣'
-const ROW_OK = `${ICON}  5h ▰▰▱▱▱▱▱▱ 30%  ·  7d ▰▰▰▰▱▱▱▱ 45%  ·  mo ▰▰▰▰▱▱▱▱ 50%`
-const ROW_LIMITED = `${ICON}  5h ▰▰▰▰▰▰▰▰ 100%  ·  7d ▰▰▰▰▱▱▱▱ 45%  ·  mo ▰▰▰▰▱▱▱▱ 50%`
-const ROW_60 = `${ICON}  5h ▰▰▰▰▰▱▱▱ 60%  ·  7d ▰▰▰▰▱▱▱▱ 45%  ·  mo ▰▰▰▰▱▱▱▱ 50%`
-const PLACEHOLDER = `${ICON} —`
+const ROW_OK = '  5h ▰▰▱▱▱▱▱▱ 30%  ·  7d ▰▰▰▰▱▱▱▱ 45%  ·  mo ▰▰▰▰▱▱▱▱ 50%'
+const ROW_LIMITED = '  5h ▰▰▰▰▰▰▰▰ 100%  ·  7d ▰▰▰▰▱▱▱▱ 45%  ·  mo ▰▰▰▰▱▱▱▱ 50%'
+const ROW_60 = '  5h ▰▰▰▰▰▱▱▱ 60%  ·  7d ▰▰▰▰▱▱▱▱ 45%  ·  mo ▰▰▰▰▱▱▱▱ 50%'
+const PLACEHOLDER = ' —'
 
 const BAND = {
   plugin: 'deepseek-orchestrator',
@@ -78,8 +78,8 @@ function deferred<T>() {
   return { promise, resolve }
 }
 
-// Asserts the full-width, left-aligned, single-row wrapper around the band Text, and returns that Text.
-// Desktop always cuts the end, so its surface table drops wrap and keeps maxLines.
+// Asserts the full-width, left-aligned, single-row band: the OpenCode icon Image leaf first,
+// then the single Text line. Desktop always cuts the end, so its surface table drops wrap and keeps maxLines.
 async function expectBandRow(ui, expectedRow: string, surface: 'terminal' | 'desktop' = 'terminal') {
   const tree: any = await ui.drawn()
   expect(tree.type).toBe('Box')
@@ -88,8 +88,19 @@ async function expectBandRow(ui, expectedRow: string, surface: 'terminal' | 'des
   expect(tree.props.height).toBeUndefined()
   expect(tree.props.padding).toBeUndefined()
   expect(tree.props.margin).toBeUndefined()
-  expect(tree.children).toHaveLength(1)
-  const row = tree.children[0]
+  expect(tree.children).toHaveLength(2)
+  const [icon, row] = tree.children
+  expect(icon.type).toBe('Image')
+  expect(icon.children).toBeUndefined()
+  expect(icon.props.columns).toBe(2)
+  expect(icon.props.rows).toBe(1)
+  expect(icon.props.alt).toBe('OpenCode')
+  expect(Object.keys(icon.props.source)).toEqual(['png'])
+  expect(icon.props.source.png).toBe(OPENCODE_ICON_PNG)
+  const binary = atob(icon.props.source.png)
+  const bytes = Uint8Array.from(binary, char => char.charCodeAt(0))
+  expect(Array.from(bytes.subarray(0, 8))).toEqual([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+  expect(bytes.length).toBe(536)
   expect(row.type).toBe('Text')
   expect(row.props.wrap).toBe(surface === 'terminal' ? 'truncate-end' : undefined)
   expect(row.props.maxLines).toBe(1)
@@ -152,7 +163,6 @@ test('prompt.compose appends the worker policy section', async ($, on) => {
 test('parseUsage reads ok, rate-limited, and missing meters', () => {
   expect(usageText(parseUsage(USAGE_OK))).toBe(ROW_OK)
   expect(usageRuns(parseUsage(USAGE_OK))).toEqual([
-    { text: ICON, style: 'brand' },
     { text: '  ', style: 'normal' },
     { text: '5h ', style: 'dim' },
     { text: '▰▰', style: 'accent' },
@@ -180,7 +190,7 @@ test('parseUsage reads ok, rate-limited, and missing meters', () => {
       weekly: { status: 'ok', percent: 45.4 },
       monthly: { status: 'ok', percent: 49.6 },
     },
-  })))).toBe(`${ICON}  7d ▰▰▰▰▱▱▱▱ 45%  ·  mo ▰▰▰▰▱▱▱▱ 50%`)
+  })))).toBe('  7d ▰▰▰▰▱▱▱▱ 45%  ·  mo ▰▰▰▰▱▱▱▱ 50%')
   expect(usageText(parseUsage('{"usage":{}}'))).toBe(PLACEHOLDER)
   expect(usageText(null)).toBe(PLACEHOLDER)
 })
@@ -196,8 +206,8 @@ test('meterCells fills eight cells for 0, 19, 30, 45, 50, and 100 percent', () =
     { label: '5h', percent: 0, limited: false },
     { label: '7d', percent: 19, limited: false },
     { label: 'mo', percent: 30, limited: false },
-  ])).toBe(`${ICON}  5h ▱▱▱▱▱▱▱▱ 0%  ·  7d ▰▰▱▱▱▱▱▱ 19%  ·  mo ▰▰▱▱▱▱▱▱ 30%`)
-  expect(usageText([{ label: '5h', percent: 100, limited: false }])).toBe(`${ICON}  5h ▰▰▰▰▰▰▰▰ 100%`)
+  ])).toBe('  5h ▱▱▱▱▱▱▱▱ 0%  ·  7d ▰▰▱▱▱▱▱▱ 19%  ·  mo ▰▰▱▱▱▱▱▱ 30%')
+  expect(usageText([{ label: '5h', percent: 100, limited: false }])).toBe('  5h ▰▰▰▰▰▰▰▰ 100%')
 })
 
 test('parseUsage rejects unexpected bodies', () => {
@@ -265,9 +275,8 @@ test('session.start fetches usage and the band shows the left-aligned row with t
   const row = await expectBandRow(ui, ROW_OK)
   expect(row.props.dimColor).toBe(false)
 
-  const brand = await ui.find({ type: 'Text', text: new RegExp(`^${ICON}$`) })
-  expect(brand?.props.color).toBe('claude')
-  expect(brand?.props.bold).toBe(true)
+  const icon = await ui.find({ type: 'Image' })
+  expect(icon?.props.alt).toBe('OpenCode')
   const label = await ui.find({ type: 'Text', text: /^5h $/ })
   expect(label?.props.dimColor).toBe(true)
   const filled = await ui.find({ type: 'Text', text: /^▰▰$/ })

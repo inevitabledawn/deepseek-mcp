@@ -1,6 +1,6 @@
 {
   "name": "deepseek-orchestrator",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Routes native Agent/Task subagent calls to the DeepSeek worker MCP server (deepseek), tells Claude how to orchestrate DeepSeek workers, and shows OpenCode Go usage limits with a live worker counter above the prompt.",
   "author": {
     "name": "arkyira"

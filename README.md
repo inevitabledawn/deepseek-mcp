@@ -86,18 +86,19 @@ Same fields, but requires `session_id` and resumes that session.
 
 ## Claude Code plugin: DeepSeek workers + usage/worker band
 
-The repo root is a local Claude Code plugin marketplace (`deepseek-local`) with one plugin: `plugins/deepseek-orchestrator` (0.2.0).
+The repo root is a local Claude Code plugin marketplace (`deepseek-local`) with one plugin: `plugins/deepseek-orchestrator` (0.2.1).
 
 - **What it does:** a `tool.call` hook intercepts native `Agent` / `Task` tool calls in top-level Claude Code sessions and runs them through the user-scope `deepseek` MCP server instead, returning the worker's `final_text` as the Agent tool result. Inside the worker child (`OPENCODE_GO_WORKER=1`) the hook stands down, so nested Agent calls run natively. A `prompt.compose` hook appends a session-scoped `deepseek-orchestrator:worker-orchestration` system prompt section (which survives compaction) telling Claude how to orchestrate DeepSeek workers, and the plugin ships a matching `worker-orchestration` skill. The same mod draws one compact, left-aligned row above the prompt (Claude Desktop Code tab, terminal, VS Code) with your OpenCode Go usage limits and a live counter of the DeepSeek workers it routed:
 
   ```text
-  ▣  5h ▰▰▱▱▱▱▱▱ 30%  ·  7d ▰▰▰▰▱▱▱▱ 45%  ·  mo ▰▰▰▰▱▱▱▱ 50%  ·  1 running
-  ▣  5h ▰▰▱▱▱▱▱▱ 30%  ·  7d ▰▰▰▰▱▱▱▱ 45%  ·  mo ▰▰▰▰▱▱▱▱ 50%  ·  5 done  ·  1 failed
+  [OpenCode icon]  5h ▰▰▱▱▱▱▱▱ 30%  ·  7d ▰▰▰▰▱▱▱▱ 45%  ·  mo ▰▰▰▰▱▱▱▱ 50%  ·  1 running
+  [OpenCode icon]  5h ▰▰▱▱▱▱▱▱ 30%  ·  7d ▰▰▰▰▱▱▱▱ 45%  ·  mo ▰▰▰▰▱▱▱▱ 50%  ·  5 done  ·  1 failed
   ```
 
+- **Icon:** the row starts with the real OpenCode mark (official 96×96 PNG, embedded as base64 and drawn as a 2-column × 1-row `Image` leaf) on every surface that can draw inline pictures (Claude Desktop, kitty/Ghostty, iTerm2 3.5+); terminals without inline images draw its dim `OpenCode` alt text instead.
 - **Usage limits:** rolling 5-hour usage (`5h`), weekly usage (`7d`), and monthly usage (`mo`) as whole-number percents from `GET https://opencode.ai/inference/go/v1/usage` (Bearer auth). A meter whose `status` is `rate-limited` is drawn red and bold in the same row. Missing meters are skipped. The key is read from `~/.config/opencode-go/api_key` (trimmed; the same Go key as the MCP server, Models-only scope is enough) and never leaves the hook or gets logged.
-- **Fallback:** if the key file is missing/empty, the API returns 401/403/other non-200, the request fails, or the body is not a usage response, the usage part shows a dim `▣ —` instead of failing.
-- **Worker counter:** counts the Agent/Task calls this session routed to DeepSeek workers: `N running` (accent and bold number) while workers are in flight, `N done` for completed reports, and `N failed` (red and bold) only when at least one worker failed. It is appended after the usage part, omitted while no worker has run, and still shown next to `▣ —` when there is no usage data. Counter state lives in module memory and resets on reload. Nested DeepSeek workers (`OPENCODE_GO_WORKER=1`) skip the mod entirely (no fetch, no row, no counter, Agent calls run natively).
+- **Fallback:** if the key file is missing/empty, the API returns 401/403/other non-200, the request fails, or the body is not a usage response, the usage part next to the icon shows a dim ` —` instead of failing.
+- **Worker counter:** counts the Agent/Task calls this session routed to DeepSeek workers: `N running` (accent and bold number) while workers are in flight, `N done` for completed reports, and `N failed` (red and bold) only when at least one worker failed. It is appended after the usage part, omitted while no worker has run, and still shown next to the icon and ` —` when there is no usage data. Counter state lives in module memory and resets on reload. Nested DeepSeek workers (`OPENCODE_GO_WORKER=1`) skip the mod entirely (no fetch, no row, no counter, Agent calls run natively).
 - **Refresh:** fetches at `session.start`, after each main-conversation turn completes (`turn.complete`, not subagent turns), and lazily on `ui.render` when the cached value is older than 60 s. Requests are deduped while in flight and time out after 10 s; the hook never blocks on or awaits the fetch. Cache lives in module memory.
 - **Requirements:** Claude Code 2.1.347+ (mods with `AbovePrompt` rows), Node.js, and the `deepseek` MCP server registered at user scope (see [Install](#install)).
 - **Install:**

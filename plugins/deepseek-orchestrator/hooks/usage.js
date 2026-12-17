@@ -5,8 +5,7 @@ export const USAGE_URL = 'https://opencode.ai/inference/go/v1/usage'
 export const KEY_SUFFIX = '/.config/opencode-go/api_key'
 export const METER_CELLS = 8
 
-// OpenCode mark stand-in: a square frame with a solid inner block. Single width-1 glyph, so it holds in any cell.
-const ICON = '▣'
+// Bracket-free meter cells; the OpenCode mark is an Image leaf beside this text.
 const FILLED = '▰'
 const EMPTY = '▱'
 
@@ -51,13 +50,14 @@ export function meterCells(percent) {
   return { filled: FILLED.repeat(filled), empty: EMPTY.repeat(METER_CELLS - filled) }
 }
 
-// Splits the row into styled runs: brand (icon), dim (labels, separators, empty
-// cells), accent (filled cells), normal (percents), and limited (red and bold).
+// Splits the row into styled runs: dim (labels, separators, empty cells),
+// accent (filled cells), normal (percents), and limited (red and bold). The
+// leading spacing starts the text beside the OpenCode icon Image.
 export function usageRuns(meters) {
   if (!Array.isArray(meters) || meters.length === 0) {
-    return [{ text: ICON + ' —', style: 'dim' }]
+    return [{ text: ' —', style: 'dim' }]
   }
-  const runs = [{ text: ICON, style: 'brand' }]
+  const runs = []
   for (let i = 0; i < meters.length; i++) {
     const meter = meters[i]
     runs.push(i === 0 ? { text: '  ', style: 'normal' } : { text: '  ·  ', style: 'dim' })
