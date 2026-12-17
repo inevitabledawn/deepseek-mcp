@@ -6,7 +6,7 @@ import { randomUUID } from "node:crypto";
 import { runClaudeDeepseek, type RunResult } from "./runner.js";
 
 const SERVER_NAME = "deepseek-mcp";
-const SERVER_VERSION = "0.1.0";
+const SERVER_VERSION = "0.2.0";
 
 const server = new McpServer(
   { name: SERVER_NAME, version: SERVER_VERSION },
@@ -17,15 +17,15 @@ const commonShape = {
   cwd: z
     .string()
     .optional()
-    .describe("Working directory for the DeepSeek-backed Claude sub-session. Defaults to the MCP server's cwd."),
+    .describe("Working directory for the OpenCode Go-backed Claude sub-session. Defaults to the MCP server's cwd."),
   api_key: z
     .string()
     .optional()
-    .describe("DeepSeek API key. Falls back to DEEPSEEK_API_KEY in the MCP server env."),
+    .describe("OpenCode Go API key (oc_sk_...). Falls back to OPENCODE_API_KEY in the MCP server env."),
   model: z
     .string()
     .optional()
-    .describe("Override the primary DeepSeek model (default: deepseek-v4-pro)."),
+    .describe("Override the primary OpenCode Go model (default: deepseek-v4.1-flash, e.g. deepseek-v4-pro)."),
   permission_mode: z
     .enum(["default", "acceptEdits", "bypassPermissions", "plan"])
     .optional()
@@ -39,7 +39,7 @@ const commonShape = {
 };
 
 const startShape = {
-  prompt: z.string().min(1).describe("The task / instructions for the DeepSeek-backed sub-session."),
+  prompt: z.string().min(1).describe("The task / instructions for the OpenCode Go-backed sub-session."),
   ...commonShape,
 };
 
@@ -104,10 +104,10 @@ function buildResponse(sessionId: string, result: RunResult) {
 server.registerTool(
   "deepseek",
   {
-    title: "Run a task on a DeepSeek-backed Claude Code sub-session",
+    title: "Run a task on an OpenCode Go (DeepSeek) Claude Code sub-session",
     description: [
-      "Spawn a fresh Claude Code subprocess wired to the DeepSeek Anthropic-compatible endpoint",
-      "(ANTHROPIC_BASE_URL=https://api.deepseek.com/anthropic) and run the given prompt.",
+      "Spawn a fresh Claude Code subprocess wired to the OpenCode Go Anthropic-compatible endpoint",
+      "(ANTHROPIC_BASE_URL=https://opencode.ai/inference/go/anthropic) and run the given prompt.",
       "Returns the sub-session's final text and a session_id you can pass to `deepseek-reply`",
       "to continue the same conversation. Multiple calls run in parallel — each spawn is independent.",
     ].join(" "),
@@ -132,10 +132,10 @@ server.registerTool(
 server.registerTool(
   "deepseek-reply",
   {
-    title: "Continue an existing DeepSeek-backed Claude Code session",
+    title: "Continue an existing OpenCode Go-backed Claude Code session",
     description: [
       "Resume a previously started Claude Code sub-session (by session_id) and send a follow-up prompt.",
-      "The sub-session keeps the same DeepSeek backend configuration.",
+      "The sub-session keeps the same OpenCode Go backend configuration.",
     ].join(" "),
     inputSchema: replyShape,
   },

@@ -1,62 +1,51 @@
-# deepseek-mcp
+# deepseek-mcp (OpenCode Go fork)
 
-An [MCP](https://modelcontextprotocol.io) server that spawns a **DeepSeek-backed Claude Code sub-session as a tool**.
+An [MCP](https://modelcontextprotocol.io) server that spawns an **OpenCode Go-backed Claude Code sub-session as a tool**.
 
-Plug it into your upper Claude Code and you get a tool called `deepseek` that, when invoked, launches a fresh `claude` subprocess wired to DeepSeek's [Anthropic-compatible endpoint](https://api-docs.deepseek.com/quick_start/agent_integrations/claude_code), runs the prompt with full agentic loop (file edits, tool use, subagents), and returns the result.
+It exposes two tools to an upper Claude Code session: `deepseek` starts a fresh `claude` subprocess wired to [OpenCode Go](https://opencode.ai)'s Anthropic-compatible endpoint, runs the prompt with the full agentic loop (file edits, tool use, subagents), streams progress back as MCP log notifications, and returns the final text plus a `session_id`. `deepseek-reply` continues that session with `--resume`.
 
-Same interaction shape as `codex mcp`: a `deepseek` tool starts a new session, `deepseek-reply` continues an existing one by `session_id`. Multiple calls run in parallel — each spawn is independent.
+Fork of [N7Utb/deepseek-mcp](https://github.com/N7Utb/deepseek-mcp) (MIT), modernized for the OpenCode Go API.
 
 ---
+
+## Requirements
+
+- [Claude Code CLI](https://docs.anthropic.com/en/docs/claude-code) (`claude`) on `PATH`
+- Node.js ≥ 18
+- An OpenCode Go API key (`oc_sk_...`) from the OpenCode Console
 
 ## Install
 
-One line, on any machine that already has `claude` (Claude Code CLI) and Node ≥ 18:
+Clone, build, and register the server with Claude Code (pointing at `dist/index.js`):
 
 ```bash
-claude mcp add deepseek -e DEEPSEEK_API_KEY=sk-your-key -- npx -y deepseek-mcp
+git clone https://github.com/inevitabledawn/deepseek-mcp.git
+cd deepseek-mcp
+npm ci && npm run build
+claude mcp add deepseek -e OPENCODE_API_KEY=oc_sk-your-key -- node /absolute/path/to/deepseek-mcp/dist/index.js
 ```
 
-That's it. The next time you launch Claude Code in this project, you'll see two new tools: `mcp__deepseek__deepseek` and `mcp__deepseek__deepseek-reply`.
+Scopes: default is local to the current project; add `-s user` for all projects, or `-s project` to commit `.mcp.json` (leave the key out and let each teammate export `OPENCODE_API_KEY`).
 
-### Scopes
-
-- Local to this project (default): the command above
-- All your projects: add `-s user`
-- Shared with the team (committed to `.mcp.json`): add `-s project` — but **don't** put the real key in the `-e` flag; leave the env empty and let each teammate export `DEEPSEEK_API_KEY` in their shell
-
-### Verify it's wired
-
-```bash
-claude mcp list           # should show: deepseek
-claude mcp get deepseek   # full config
-```
-
-Or inside Claude Code: `/mcp` shows status, and the tool picker shows the two tools.
+Verify with `claude mcp list` / `claude mcp get deepseek`, or `/mcp` inside Claude Code.
 
 ---
 
-## What it actually does
+## Endpoint and models
 
-When the upper Claude Code calls `deepseek({prompt: "..."})`:
+| Env var (child `claude`) | Value |
+|---|---|
+| `ANTHROPIC_BASE_URL` | `https://opencode.ai/inference/go/anthropic` |
+| `ANTHROPIC_AUTH_TOKEN` | your OpenCode Go key (`oc_sk_...`) |
+| `ANTHROPIC_MODEL` | `deepseek-v4.1-flash` (or `model` arg, e.g. `deepseek-v4-pro`) |
+| `ANTHROPIC_DEFAULT_OPUS_MODEL` | same as primary |
+| `ANTHROPIC_DEFAULT_SONNET_MODEL` | same as primary |
+| `ANTHROPIC_DEFAULT_HAIKU_MODEL` | `deepseek-v4.1-flash` |
+| `CLAUDE_CODE_SUBAGENT_MODEL` | `deepseek-v4.1-flash` |
+| `CLAUDE_CODE_EFFORT_LEVEL` | `max` |
+| `OPENCODE_GO_WORKER` | `1` (marker for nested workers) |
 
-1. The MCP server `spawn`s a child `claude --print --output-format stream-json --verbose --session-id <uuid>`
-2. The child inherits a scrubbed env where the following are overridden to point at DeepSeek:
-
-   | Env var | Value |
-   |---|---|
-   | `ANTHROPIC_BASE_URL` | `https://api.deepseek.com/anthropic` |
-   | `ANTHROPIC_AUTH_TOKEN` | your DeepSeek key |
-   | `ANTHROPIC_MODEL` | `deepseek-v4-pro` |
-   | `ANTHROPIC_DEFAULT_OPUS_MODEL` | `deepseek-v4-pro` |
-   | `ANTHROPIC_DEFAULT_SONNET_MODEL` | `deepseek-v4-pro` |
-   | `ANTHROPIC_DEFAULT_HAIKU_MODEL` | `deepseek-v4-flash` |
-   | `CLAUDE_CODE_SUBAGENT_MODEL` | `deepseek-v4-flash` |
-   | `CLAUDE_CODE_EFFORT_LEVEL` | `max` |
-
-3. Each `stream-json` line from the child is forwarded to the upper CC as an MCP `notifications/message` (so progress is visible live)
-4. The final assistant text + `session_id` are returned
-
-`deepseek-reply` does the same but with `--resume <session_id>` instead of `--session-id`.
+Available Go models include `deepseek-v4.1-flash` (default) and `deepseek-v4-pro` (pass `model: "deepseek-v4-pro"` per call).
 
 ---
 
@@ -68,59 +57,44 @@ When the upper Claude Code calls `deepseek({prompt: "..."})`:
 |---|---|---|---|
 | `prompt` | string | ✓ | Task / instructions for the sub-session |
 | `cwd` | string | | Working directory. Defaults to the MCP server's cwd |
-| `api_key` | string | | Per-call override. Falls back to `DEEPSEEK_API_KEY` env |
-| `model` | string | | Override primary model (default `deepseek-v4-pro`) |
+| `api_key` | string | | Per-call OpenCode Go key override. Falls back to `OPENCODE_API_KEY` |
+| `model` | string | | Override primary model (default `deepseek-v4.1-flash`) |
 | `permission_mode` | enum | | `default` / `acceptEdits` / `bypassPermissions` / `plan` |
 | `timeout_ms` | integer | | Hard timeout; sub-session is killed on expiry |
 
-Returns: `{ session_id, final_text, exit_code, message_count }`.
+Returns `{ session_id, final_text, exit_code, message_count }` plus the final text and session id as content.
 
 ### `deepseek-reply`
 
-Same as above, but requires `session_id` instead of generating one. Use the `session_id` returned by a prior `deepseek` call.
+Same fields, but requires `session_id` (from a prior `deepseek` call) and resumes that session.
+
+**Headless workers:** a spawned `claude --print` session cannot answer permission prompts. Pass `permission_mode: "acceptEdits"` (or `"bypassPermissions"`) when the sub-session needs to edit files or run commands.
 
 ---
 
-## API key resolution order
+## API key resolution and security
 
-1. `api_key` arg in the tool call
-2. `DEEPSEEK_API_KEY` env on the MCP server process
-3. `ANTHROPIC_AUTH_TOKEN` env (fallback)
+Key resolution order:
 
-The MCP server explicitly **strips** the upper CC's `ANTHROPIC_API_KEY` / `ANTHROPIC_AUTH_TOKEN` / `ANTHROPIC_BASE_URL` / `ANTHROPIC_MODEL` from the child env before injecting the DeepSeek values, so your Anthropic key never leaks to the sub-session.
+1. `api_key` argument in the tool call
+2. `OPENCODE_API_KEY` in the MCP server environment
+
+There is **no fallback** to a parent Anthropic or DeepSeek credential: an inherited `ANTHROPIC_AUTH_TOKEN` (or any other parent token) is never forwarded to the OpenCode Go endpoint.
+
+Before spawning, the child env is scrubbed of inherited Anthropic/Claude routing variables — `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL`, `ANTHROPIC_MODEL`, `ANTHROPIC_DEFAULT_{OPUS,SONNET,HAIKU}_MODEL`, `ANTHROPIC_BEDROCK_BASE_URL`, `ANTHROPIC_VERTEX_BASE_URL`, `CLAUDE_CODE_SUBAGENT_MODEL`, `CLAUDE_CODE_EFFORT_LEVEL`, `CLAUDE_CODE_USE_{BEDROCK,VERTEX,FOUNDRY}` — then overridden with the OpenCode Go values above. The parent process env is not mutated. Avoid putting real keys in committed config; prefer the environment.
 
 ---
 
-## Local development
+## Development
 
 ```bash
-git clone https://github.com/N7Utb/deepseek-mcp.git
-cd deepseek-mcp
-npm install
+npm ci
 npm run build
-DEEPSEEK_API_KEY=sk-... node dist/index.js   # smoke run on stdio
-```
-
-Then point Claude Code at your local dist:
-
-```bash
-claude mcp add deepseek-dev \
-  -e DEEPSEEK_API_KEY=sk-... \
-  -- node /absolute/path/to/deepseek-mcp/dist/index.js
+npm test          # node:test against dist/env.js, no network
 ```
 
 ---
 
-## Why?
+## Credits and license
 
-- You want to keep Claude Code's UX (skills, slash commands, hooks, sub-agents, MCP fan-out) but bill the heavy lifting to a cheaper model
-- You want a *sub-agent* on a different model, not a wholesale backend swap — the upper CC still runs on Anthropic, only the delegated task uses DeepSeek
-- You want session continuity (multi-turn follow-ups) and parallel sessions out of the box
-
-If you just want to swap CC's backend wholesale, you don't need this — `ANTHROPIC_BASE_URL` env vars alone do that. See [DeepSeek's official Claude Code integration doc](https://api-docs.deepseek.com/quick_start/agent_integrations/claude_code).
-
----
-
-## License
-
-MIT
+MIT. Upstream: [N7Utb/deepseek-mcp](https://github.com/N7Utb/deepseek-mcp), © 2026 N7Utb. See [LICENSE](./LICENSE).

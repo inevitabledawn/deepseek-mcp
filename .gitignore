@@ -3,7 +3,7 @@ dist/
 *.log
 .DS_Store
 
-# Env files (may contain DEEPSEEK_API_KEY / ANTHROPIC_AUTH_TOKEN)
+# Env files (may contain OPENCODE_API_KEY)
 .env
 .env.*
 !.env.example

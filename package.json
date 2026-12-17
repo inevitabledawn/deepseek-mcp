@@ -1,7 +1,7 @@
 {
-  "name": "deepseek-mcp",
-  "version": "0.1.0",
-  "description": "MCP server that spawns a DeepSeek-backed Claude Code sub-session as a tool. Lets an upper Claude Code delegate work to a sub-agent running on DeepSeek's Anthropic-compatible endpoint.",
+  "name": "deepseek-mcp-opencode-go",
+  "version": "0.2.0",
+  "description": "MCP server that spawns an OpenCode Go-backed Claude Code sub-session as a tool. Lets an upper Claude Code delegate work to a sub-agent running DeepSeek models (deepseek-v4.1-flash, deepseek-v4-pro) on OpenCode Go's Anthropic-compatible endpoint.",
   "type": "module",
   "bin": {
     "deepseek-mcp": "./dist/index.js"
@@ -16,6 +16,7 @@
     "build": "tsc",
     "dev": "tsc --watch",
     "start": "node dist/index.js",
+    "test": "node --test test/*.test.mjs",
     "prepublishOnly": "npm run build"
   },
   "keywords": [
@@ -25,6 +26,8 @@
     "claude-code",
     "deepseek",
     "deepseek-v4",
+    "opencode",
+    "opencode-go",
     "agent",
     "subagent",
     "llm",
@@ -32,13 +35,13 @@
   ],
   "author": "N7Utb (https://github.com/N7Utb)",
   "license": "MIT",
-  "homepage": "https://github.com/N7Utb/deepseek-mcp#readme",
+  "homepage": "https://github.com/inevitabledawn/deepseek-mcp#readme",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/N7Utb/deepseek-mcp.git"
+    "url": "git+https://github.com/inevitabledawn/deepseek-mcp.git"
   },
   "bugs": {
-    "url": "https://github.com/N7Utb/deepseek-mcp/issues"
+    "url": "https://github.com/inevitabledawn/deepseek-mcp/issues"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.0.4",
