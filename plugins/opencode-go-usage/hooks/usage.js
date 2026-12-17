@@ -2,8 +2,10 @@
 
 export const USAGE_URL = 'https://opencode.ai/inference/go/v1/usage'
 export const KEY_SUFFIX = '/.config/opencode-go/api_key'
-export const METER_CELLS = 5
+export const METER_CELLS = 8
 
+// OpenCode mark stand-in: a square frame with a solid inner block. Single width-1 glyph, so it holds in any cell.
+const ICON = '▣'
 const FILLED = '▰'
 const EMPTY = '▱'
 
@@ -41,20 +43,20 @@ export function parseUsage(text) {
   return meters
 }
 
-// Fills five cells for a percent, clamped to 0-100.
+// Fills eight cells for a percent, clamped to 0-100.
 export function meterCells(percent) {
   const clamped = Math.min(100, Math.max(0, percent))
   const filled = Math.min(METER_CELLS, Math.max(0, Math.round((clamped / 100) * METER_CELLS)))
   return { filled: FILLED.repeat(filled), empty: EMPTY.repeat(METER_CELLS - filled) }
 }
 
-// Splits the row into styled runs: brand (Go), dim (labels, separators, empty
+// Splits the row into styled runs: brand (icon), dim (labels, separators, empty
 // cells), accent (filled cells), normal (percents), and limited (red and bold).
 export function usageRuns(meters) {
   if (!Array.isArray(meters) || meters.length === 0) {
-    return [{ text: 'Go —', style: 'dim' }]
+    return [{ text: ICON + ' —', style: 'dim' }]
   }
-  const runs = [{ text: 'Go', style: 'brand' }]
+  const runs = [{ text: ICON, style: 'brand' }]
   for (let i = 0; i < meters.length; i++) {
     const meter = meters[i]
     runs.push(i === 0 ? { text: '  ', style: 'normal' } : { text: '  ·  ', style: 'dim' })

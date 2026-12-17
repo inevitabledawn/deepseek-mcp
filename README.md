@@ -106,15 +106,15 @@ The repo root is a local Claude Code plugin marketplace (`deepseek-local`) with 
 
 ## Claude Code plugin: OpenCode Go usage band
 
-The marketplace also ships `plugins/opencode-go-usage`, a small mod that draws one compact row above the prompt (Claude Desktop Code tab, terminal, VS Code) with your OpenCode Go usage limits:
+The marketplace also ships `plugins/opencode-go-usage`, a small mod that draws one compact, centered row above the prompt (Claude Desktop Code tab, terminal, VS Code) with your OpenCode Go usage limits:
 
 ```text
-Go  5h ▰▰▱▱▱ 30%  ·  7d ▰▱▱▱▱ 19%  ·  mo ▰▰▱▱▱ 29%
+▣  5h ▰▰▱▱▱▱▱▱ 30%  ·  7d ▰▰▰▰▱▱▱▱ 45%  ·  mo ▰▰▰▰▱▱▱▱ 50%
 ```
 
 - **What it shows:** rolling 5-hour usage (`5h`), weekly usage (`7d`), and monthly usage (`mo`) as whole-number percents from `GET https://opencode.ai/inference/go/v1/usage` (Bearer auth). A meter whose `status` is `rate-limited` is drawn red and bold in the same row. Missing meters are skipped.
 - **Key:** read from `~/.config/opencode-go/api_key` (trimmed; the same Go key as the MCP server, Models-only scope is enough). The key never leaves the hook and is never logged.
-- **Fallback:** if the key file is missing/empty, the API returns 401/403/other non-200, the request fails, or the body is not a usage response, the row shows a dim `Go —` instead of failing. Nested DeepSeek workers (`OPENCODE_GO_WORKER=1`) skip the mod entirely (no fetch, no row).
+- **Fallback:** if the key file is missing/empty, the API returns 401/403/other non-200, the request fails, or the body is not a usage response, the row shows a dim `▣ —` instead of failing. Nested DeepSeek workers (`OPENCODE_GO_WORKER=1`) skip the mod entirely (no fetch, no row).
 - **Refresh:** fetches at `session.start`, after each main-conversation turn completes (`turn.complete`, not subagent turns), and lazily on `ui.render` when the cached value is older than 60 s. Requests are deduped while in flight and time out after 10 s; the hook never blocks on or awaits the fetch. Cache lives in module memory.
 - **Requirements:** Claude Code 2.1.347+ (mods with `AbovePrompt` rows).
 - **Install** (after the marketplace is added or updated from this repo):

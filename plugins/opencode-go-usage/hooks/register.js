@@ -85,23 +85,35 @@ export function register(on) {
       if (!cached || (await $.clock.now()) - cached.at > TTL_MS) {
         kickRefresh($)
       }
-      const { Text } = $.ui.resolve(e)
+      const { Box, Text } = $.ui.resolve(e)
       const meters = cached && cached.ok ? cached.meters : null
       const hasUsage = Array.isArray(meters) && meters.length > 0
       const span = run => {
         switch (run.style) {
           case 'brand': return Text({ color: 'claude', bold: true, children: [run.text] })
-          case 'accent': return Text({ color: 'claude', children: [run.text] })
+          case 'accent': return Text({ color: 'claude', bold: true, children: [run.text] })
           case 'dim': return Text({ dimColor: true, children: [run.text] })
           case 'limited': return Text({ color: 'red', bold: true, children: [run.text] })
           default: return run.text
         }
       }
-      return Text({
-        dimColor: !hasUsage,
-        wrap: 'truncate-end',
-        maxLines: 1,
-        children: usageRuns(meters).map(span),
+      // Full-width row centers the line on every surface; the single Text row is the height floor.
+      // size and mono are ignored by the terminal and keep the gauge even in the Desktop app.
+      return Box({
+        flexDirection: 'row',
+        justifyContent: 'center',
+        width: '100%',
+        children: [
+          Text({
+            dimColor: !hasUsage,
+            size: 'footnote',
+            mono: true,
+            tabular: true,
+            wrap: 'truncate-end',
+            maxLines: 1,
+            children: usageRuns(meters).map(span),
+          }),
+        ],
       })
     } catch {
       return next(e)

@@ -17,8 +17,11 @@ const RATE_LIMITED = JSON.stringify({
   },
 })
 
-const ROW_OK = 'Go  5h ▰▰▱▱▱ 30%  ·  7d ▰▰▱▱▱ 45%  ·  mo ▰▰▰▱▱ 50%'
-const ROW_LIMITED = 'Go  5h ▰▰▰▰▰ 100%  ·  7d ▰▰▱▱▱ 45%  ·  mo ▰▰▰▱▱ 50%'
+const ICON = '▣'
+const ROW_OK = `${ICON}  5h ▰▰▱▱▱▱▱▱ 30%  ·  7d ▰▰▰▰▱▱▱▱ 45%  ·  mo ▰▰▰▰▱▱▱▱ 50%`
+const ROW_LIMITED = `${ICON}  5h ▰▰▰▰▰▰▰▰ 100%  ·  7d ▰▰▰▰▱▱▱▱ 45%  ·  mo ▰▰▰▰▱▱▱▱ 50%`
+const ROW_60 = `${ICON}  5h ▰▰▰▰▰▱▱▱ 60%  ·  7d ▰▰▰▰▱▱▱▱ 45%  ·  mo ▰▰▰▰▱▱▱▱ 50%`
+const PLACEHOLDER = `${ICON} —`
 
 const BAND = {
   plugin: 'opencode-go-usage',
@@ -58,24 +61,45 @@ function stubUsage(on, body: string | null, requests?: any[]) {
   })
 }
 
+// Asserts the centered, full-width single-row wrapper around the band Text, and returns that Text.
+// Desktop always cuts the end, so its surface table drops wrap and keeps maxLines.
+async function expectCenteredRow(ui, expectedRow: string, surface: 'terminal' | 'desktop' = 'terminal') {
+  const tree: any = await ui.drawn()
+  expect(tree.type).toBe('Box')
+  expect(tree.props).toMatchObject({ flexDirection: 'row', justifyContent: 'center', width: '100%' })
+  expect(tree.props.height).toBeUndefined()
+  expect(tree.props.padding).toBeUndefined()
+  expect(tree.props.margin).toBeUndefined()
+  expect(tree.children).toHaveLength(1)
+  const row = tree.children[0]
+  expect(row.type).toBe('Text')
+  expect(row.props.wrap).toBe(surface === 'terminal' ? 'truncate-end' : undefined)
+  expect(row.props.maxLines).toBe(1)
+  expect(row.props.size).toBe('footnote')
+  expect(row.props.mono).toBe(true)
+  expect(row.props.tabular).toBe(true)
+  expect(await ui.find({ type: 'Text', text: expectedRow })).toBeDefined()
+  return row
+}
+
 test('parseUsage reads ok, rate-limited, and missing meters', () => {
   expect(usageText(parseUsage(USAGE_OK))).toBe(ROW_OK)
   expect(usageRuns(parseUsage(USAGE_OK))).toEqual([
-    { text: 'Go', style: 'brand' },
+    { text: ICON, style: 'brand' },
     { text: '  ', style: 'normal' },
     { text: '5h ', style: 'dim' },
     { text: '▰▰', style: 'accent' },
-    { text: '▱▱▱', style: 'dim' },
+    { text: '▱▱▱▱▱▱', style: 'dim' },
     { text: ' 30%', style: 'normal' },
     { text: '  ·  ', style: 'dim' },
     { text: '7d ', style: 'dim' },
-    { text: '▰▰', style: 'accent' },
-    { text: '▱▱▱', style: 'dim' },
+    { text: '▰▰▰▰', style: 'accent' },
+    { text: '▱▱▱▱', style: 'dim' },
     { text: ' 45%', style: 'normal' },
     { text: '  ·  ', style: 'dim' },
     { text: 'mo ', style: 'dim' },
-    { text: '▰▰▰', style: 'accent' },
-    { text: '▱▱', style: 'dim' },
+    { text: '▰▰▰▰', style: 'accent' },
+    { text: '▱▱▱▱', style: 'dim' },
     { text: ' 50%', style: 'normal' },
   ])
 
@@ -89,22 +113,24 @@ test('parseUsage reads ok, rate-limited, and missing meters', () => {
       weekly: { status: 'ok', percent: 45.4 },
       monthly: { status: 'ok', percent: 49.6 },
     },
-  })))).toBe('Go  7d ▰▰▱▱▱ 45%  ·  mo ▰▰▰▱▱ 50%')
-  expect(usageText(parseUsage('{"usage":{}}'))).toBe('Go —')
-  expect(usageText(null)).toBe('Go —')
+  })))).toBe(`${ICON}  7d ▰▰▰▰▱▱▱▱ 45%  ·  mo ▰▰▰▰▱▱▱▱ 50%`)
+  expect(usageText(parseUsage('{"usage":{}}'))).toBe(PLACEHOLDER)
+  expect(usageText(null)).toBe(PLACEHOLDER)
 })
 
-test('meterCells fills five cells for 0, 19, 30, and 100 percent', () => {
-  expect(meterCells(0)).toEqual({ filled: '', empty: '▱▱▱▱▱' })
-  expect(meterCells(19)).toEqual({ filled: '▰', empty: '▱▱▱▱' })
-  expect(meterCells(30)).toEqual({ filled: '▰▰', empty: '▱▱▱' })
-  expect(meterCells(100)).toEqual({ filled: '▰▰▰▰▰', empty: '' })
+test('meterCells fills eight cells for 0, 19, 30, 45, 50, and 100 percent', () => {
+  expect(meterCells(0)).toEqual({ filled: '', empty: '▱▱▱▱▱▱▱▱' })
+  expect(meterCells(19)).toEqual({ filled: '▰▰', empty: '▱▱▱▱▱▱' })
+  expect(meterCells(30)).toEqual({ filled: '▰▰', empty: '▱▱▱▱▱▱' })
+  expect(meterCells(45)).toEqual({ filled: '▰▰▰▰', empty: '▱▱▱▱' })
+  expect(meterCells(50)).toEqual({ filled: '▰▰▰▰', empty: '▱▱▱▱' })
+  expect(meterCells(100)).toEqual({ filled: '▰▰▰▰▰▰▰▰', empty: '' })
   expect(usageText([
     { label: '5h', percent: 0, limited: false },
     { label: '7d', percent: 19, limited: false },
     { label: 'mo', percent: 30, limited: false },
-  ])).toBe('Go  5h ▱▱▱▱▱ 0%  ·  7d ▰▱▱▱▱ 19%  ·  mo ▰▰▱▱▱ 30%')
-  expect(usageText([{ label: '5h', percent: 100, limited: false }])).toBe('Go  5h ▰▰▰▰▰ 100%')
+  ])).toBe(`${ICON}  5h ▱▱▱▱▱▱▱▱ 0%  ·  7d ▰▰▱▱▱▱▱▱ 19%  ·  mo ▰▰▱▱▱▱▱▱ 30%`)
+  expect(usageText([{ label: '5h', percent: 100, limited: false }])).toBe(`${ICON}  5h ▰▰▰▰▰▰▰▰ 100%`)
 })
 
 test('parseUsage rejects unexpected bodies', () => {
@@ -115,10 +141,10 @@ test('parseUsage rejects unexpected bodies', () => {
   expect(parseUsage('{"usage": null}')).toBeNull()
   expect(parseUsage('{"usage":{"rolling":{"status":"ok","percent":"30"}}}')).toBeNull()
   expect(parseUsage('{"usage":{"rolling":{"status":"ok"}}}')).toBeNull()
-  expect(usageText(parseUsage('{"usage":null}'))).toBe('Go —')
+  expect(usageText(parseUsage('{"usage":null}'))).toBe(PLACEHOLDER)
 })
 
-test('session.start fetches usage and the band shows the row with the key', async ($, on) => {
+test('session.start fetches usage and the band shows the centered row with the key', async ($, on) => {
   mock.clock(on, { now: 1000 })
   mock.env(on, { HOME: '/home/tester' })
   const requests: any[] = []
@@ -135,20 +161,22 @@ test('session.start fetches usage and the band shows the row with the key', asyn
   expect(requests[0].init.timeoutMs).toBe(10000)
 
   const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
-  const row = await ui.find({ type: 'Text', text: ROW_OK })
-  expect(row).toBeDefined()
-  expect(row?.props.wrap).toBe('truncate-end')
-  expect(row?.props.maxLines).toBe(1)
+  const row = await expectCenteredRow(ui, ROW_OK)
+  expect(row.props.dimColor).toBe(false)
 
-  const brand = await ui.find({ type: 'Text', text: /^Go$/ })
+  const brand = await ui.find({ type: 'Text', text: new RegExp(`^${ICON}$`) })
   expect(brand?.props.color).toBe('claude')
   expect(brand?.props.bold).toBe(true)
   const label = await ui.find({ type: 'Text', text: /^5h $/ })
   expect(label?.props.dimColor).toBe(true)
   const filled = await ui.find({ type: 'Text', text: /^▰▰$/ })
   expect(filled?.props.color).toBe('claude')
-  const empty = await ui.find({ type: 'Text', text: /^▱▱▱$/ })
+  expect(filled?.props.bold).toBe(true)
+  const empty = await ui.find({ type: 'Text', text: /^▱▱▱▱▱▱$/ })
   expect(empty?.props.dimColor).toBe(true)
+  const percent = await ui.find({ type: 'Text', text: /^ 30%$/ })
+  expect(percent?.props.color).toBeUndefined()
+  expect(percent?.props.dimColor).toBeUndefined()
   await ui.unmount()
 })
 
@@ -162,13 +190,11 @@ test('a rate-limited meter stands out in red and bold', async ($, on) => {
   await $.session.start(START)
   await settle()
   const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
-  const limited = await ui.find({ type: 'Text', text: /^5h ▰▰▰▰▰ 100%$/ })
+  await expectCenteredRow(ui, ROW_LIMITED)
+  const limited = await ui.find({ type: 'Text', text: /^5h ▰▰▰▰▰▰▰▰ 100%$/ })
   expect(limited).toBeDefined()
   expect(limited?.props.color).toBe('red')
   expect(limited?.props.bold).toBe(true)
-  const row = await ui.find({ type: 'Text', text: ROW_LIMITED })
-  expect(row).toBeDefined()
-  expect(row?.props.maxLines).toBe(1)
   await ui.unmount()
 })
 
@@ -184,10 +210,9 @@ test('missing key file renders the dim placeholder without fetching', async ($, 
   await settle()
   expect(requests.length).toBe(0)
   const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
-  const row = await ui.find({ type: 'Text', text: 'Go —' })
-  expect(row).toBeDefined()
-  expect(row?.props.dimColor).toBe(true)
-  expect(row?.props.maxLines).toBe(1)
+  const row = await expectCenteredRow(ui, PLACEHOLDER)
+  expect(row.props.dimColor).toBe(true)
+  expect(JSON.stringify(await ui.drawn())).not.toContain('Go')
   await ui.unmount()
 })
 
@@ -212,9 +237,8 @@ for (const [name, body] of [
     await $.session.start(START)
     await settle()
     const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
-    const row = await ui.find({ type: 'Text', text: 'Go —' })
-    expect(row).toBeDefined()
-    expect(row?.props.dimColor).toBe(true)
+    const row = await expectCenteredRow(ui, PLACEHOLDER)
+    expect(row.props.dimColor).toBe(true)
     await ui.unmount()
   })
 }
@@ -229,9 +253,8 @@ test('network failure renders the dim placeholder', async ($, on) => {
   await $.session.start(START)
   await settle()
   const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
-  const row = await ui.find({ type: 'Text', text: 'Go —' })
-  expect(row).toBeDefined()
-  expect(row?.props.dimColor).toBe(true)
+  const row = await expectCenteredRow(ui, PLACEHOLDER)
+  expect(row.props.dimColor).toBe(true)
   await ui.unmount()
 })
 
@@ -263,30 +286,6 @@ test('worker env skips fetching and drawing', async ($, on) => {
   await ui.unmount()
 })
 
-test('turn.complete refreshes, skipping subagent turns, and dedupes in-flight fetches', async ($, on) => {
-  mock.clock(on, { now: 1000 })
-  mock.env(on, { HOME: '/home/tester' })
-  const requests: any[] = []
-  stubKey(on, 'oc_sk_test')
-  stubUsage(on, USAGE_OK, requests)
-  on('session.start', () => ({ cwd: '/work' }))
-  on('turn.complete', () => ({ text: '' }))
-
-  // session.start and an immediate turn.complete share one in-flight fetch
-  await $.session.start(START)
-  await $.turn.complete(TURN)
-  await settle()
-  expect(requests.length).toBe(1)
-
-  await $.turn.complete(TURN)
-  await settle()
-  expect(requests.length).toBe(2)
-
-  await $.turn.complete({ ...TURN, agentId: 'subagent-1' })
-  await settle()
-  expect(requests.length).toBe(2)
-})
-
 test('ui.render fetches lazily, redraws when it lands, and honors the TTL', async ($, on) => {
   const clock = mock.clock(on, { now: 1000 })
   mock.env(on, { HOME: '/home/tester' })
@@ -311,22 +310,43 @@ test('ui.render fetches lazily, redraws when it lands, and honors the TTL', asyn
   // No session.start: the first draw kicks a fetch and redraws when it lands
   const first = await $.ui.mount({ ...BAND, surface: 'terminal' })
   expect(requests.length).toBe(1)
-  expect(await first.find({ type: 'Text', text: ROW_OK })).toBeDefined()
+  await expectCenteredRow(first, ROW_OK)
   await first.unmount()
 
-  // Fresh cache: a new mount draws it without fetching
+  // Fresh cache: a new mount draws it without fetching; Desktop gets the same centered wrapper
   const fresh = await $.ui.mount({ ...BAND, surface: 'desktop' })
   expect(requests.length).toBe(1)
-  expect(await fresh.find({ type: 'Text', text: ROW_OK })).toBeDefined()
+  await expectCenteredRow(fresh, ROW_OK, 'desktop')
   await fresh.unmount()
 
   // Past the 60 s TTL: the next draw kicks another fetch and redraws with it
   await clock.advance(61_000)
   const stale = await $.ui.mount({ ...BAND, surface: 'terminal' })
   expect(requests.length).toBe(2)
-  expect(await stale.find({
-    type: 'Text',
-    text: 'Go  5h ▰▰▰▱▱ 60%  ·  7d ▰▰▱▱▱ 45%  ·  mo ▰▰▰▱▱ 50%',
-  })).toBeDefined()
+  await expectCenteredRow(stale, ROW_60)
   await stale.unmount()
+})
+
+test('turn.complete refreshes, skipping subagent turns, and dedupes in-flight fetches', async ($, on) => {
+  mock.clock(on, { now: 1000 })
+  mock.env(on, { HOME: '/home/tester' })
+  const requests: any[] = []
+  stubKey(on, 'oc_sk_test')
+  stubUsage(on, USAGE_OK, requests)
+  on('session.start', () => ({ cwd: '/work' }))
+  on('turn.complete', () => ({ text: '' }))
+
+  // session.start and an immediate turn.complete share one in-flight fetch
+  await $.session.start(START)
+  await $.turn.complete(TURN)
+  await settle()
+  expect(requests.length).toBe(1)
+
+  await $.turn.complete(TURN)
+  await settle()
+  expect(requests.length).toBe(2)
+
+  await $.turn.complete({ ...TURN, agentId: 'subagent-1' })
+  await settle()
+  expect(requests.length).toBe(2)
 })
