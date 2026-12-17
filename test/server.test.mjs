@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { readFileSync, rmSync } from "node:fs";
+import { existsSync, readFileSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -12,6 +12,14 @@ const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), ".."
 const serverEntry = path.join(repoRoot, "dist", "index.js");
 const fake = makeFakeClaude();
 const hangPidFile = path.join(fake.dir, "hang.pid");
+const grandchildPidFile = path.join(fake.dir, "grandchild.pid");
+const readyFile = path.join(fake.dir, "ready");
+
+function cleanFakeState() {
+  rmSync(hangPidFile, { force: true });
+  rmSync(grandchildPidFile, { force: true });
+  rmSync(readyFile, { force: true });
+}
 
 after(() => {
   rmSync(fake.dir, { recursive: true, force: true });
@@ -139,7 +147,6 @@ function extractSessionId(res) {
 const UUID_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
 
 async function waitForHangPid(rpc) {
-  rmSync(hangPidFile, { force: true });
   const ok = await waitFor(() => {
     const pid = readPid(hangPidFile);
     return pid > 0 && isAlive(pid);
@@ -272,6 +279,7 @@ test("notifications/cancelled aborts the in-flight worker and the server keeps s
   const rpc = startServer();
   try {
     await initRpc(rpc);
+    cleanFakeState();
     const inflight = rpc.sendRequest("tools/call", {
       name: "deepseek",
       arguments: { prompt: "HANG", timeout_ms: 30000 },
@@ -294,6 +302,7 @@ test("SIGTERM shuts down the server and kills in-flight detached workers", async
   const rpc = startServer();
   try {
     await initRpc(rpc);
+    cleanFakeState();
     const inflight = rpc.sendRequest("tools/call", {
       name: "deepseek",
       arguments: { prompt: "HANG", timeout_ms: 30000 },
@@ -310,10 +319,45 @@ test("SIGTERM shuts down the server and kills in-flight detached workers", async
   }
 });
 
+test("SIGTERM waits for SIGKILL of a SIGTERM-ignoring grandchild before exiting", async () => {
+  const rpc = startServer();
+  try {
+    await initRpc(rpc);
+    cleanFakeState();
+    const inflight = rpc.sendRequest("tools/call", {
+      name: "deepseek",
+      arguments: { prompt: "HANG_TREE", timeout_ms: 30000 },
+    });
+    const started = await waitFor(() => {
+      const leader = readPid(hangPidFile);
+      const gc = readPid(grandchildPidFile);
+      return existsSync(readyFile) && leader > 0 && isAlive(leader) && gc > 0 && isAlive(gc);
+    }, 4000);
+    assert.ok(started, `HANG_TREE worker not ready; server stderr:\n${rpc.getStderr()}`);
+    const pid = readPid(hangPidFile);
+    const gcPid = readPid(grandchildPidFile);
+    const killedAt = Date.now();
+    rpc.child.kill("SIGTERM");
+    const exit = await Promise.race([rpc.exited, sleep(9000).then(() => null)]);
+    assert.ok(exit, `server did not exit after SIGTERM; stderr:\n${rpc.getStderr()}`);
+    const elapsed = Date.now() - killedAt;
+    assert.ok(
+      elapsed >= 2500,
+      `server exited after ${elapsed} ms, before the SIGKILL grace (grandchild would survive)`
+    );
+    assert.equal(isAlive(gcPid), false, `grandchild pid ${gcPid} survived server SIGTERM`);
+    assert.equal(isAlive(pid), false, `worker pid ${pid} survived server SIGTERM`);
+    inflight.promise.catch(() => {});
+  } finally {
+    rpc.close();
+  }
+});
+
 test("transport close (stdin end) aborts in-flight workers and exits", async () => {
   const rpc = startServer();
   try {
     await initRpc(rpc);
+    cleanFakeState();
     const inflight = rpc.sendRequest("tools/call", {
       name: "deepseek",
       arguments: { prompt: "HANG", timeout_ms: 30000 },

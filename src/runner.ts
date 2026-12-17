@@ -140,8 +140,11 @@ export function resolveContainedCwd(cwd?: string, serverCwd: string = process.cw
   return candidate;
 }
 
-/** Returns the longest prefix of `str` whose UTF-8 byte length is <= maxBytes. */
-function sliceToBytes(str: string, maxBytes: number): string {
+/**
+ * Returns the longest well-formed prefix of `str` whose UTF-8 byte length is <= maxBytes.
+ * Never splits a surrogate pair (which would leave invalid UTF-16 / JSON).
+ */
+export function sliceToBytes(str: string, maxBytes: number): string {
   if (maxBytes <= 0) return "";
   if (Buffer.byteLength(str) <= maxBytes) return str;
   let lo = 0;
@@ -151,7 +154,40 @@ function sliceToBytes(str: string, maxBytes: number): string {
     if (Buffer.byteLength(str.slice(0, mid)) <= maxBytes) lo = mid;
     else hi = mid - 1;
   }
+  if (lo > 0) {
+    const code = str.charCodeAt(lo - 1);
+    if (code >= 0xd800 && code <= 0xdbff) lo -= 1;
+  }
   return str.slice(0, lo);
+}
+
+export interface BoundedTextBuffer {
+  text: string;
+  bytes: number;
+  truncated: boolean;
+}
+
+/**
+ * Appends to a UTF-8 byte-capped buffer. Once truncated it never appends again, so later
+ * chunks cannot be spliced onto a prefix whose tail was dropped.
+ */
+export function appendBoundedBytes(buf: BoundedTextBuffer, chunk: string, maxBytes: number): void {
+  if (buf.truncated || buf.bytes >= maxBytes) {
+    buf.truncated = true;
+    return;
+  }
+  const remaining = maxBytes - buf.bytes;
+  const chunkBytes = Buffer.byteLength(chunk);
+  if (chunkBytes <= remaining) {
+    buf.text += chunk;
+    buf.bytes += chunkBytes;
+    return;
+  }
+  const kept = sliceToBytes(chunk, remaining);
+  buf.truncated = true;
+  if (kept.length === 0) return;
+  buf.text += kept;
+  buf.bytes += Buffer.byteLength(kept);
 }
 
 export function runClaudeDeepseek(opts: RunOptions): Promise<RunResult> {
@@ -207,12 +243,11 @@ export function runClaudeDeepseek(opts: RunOptions): Promise<RunResult> {
     let lineBytes = 0;
     let lineOverflow = false;
     let stdoutTruncated = false;
-    let stderrBuf = "";
-    let stderrBytes = 0;
-    let stderrTruncated = false;
+    const stderrBuffer: BoundedTextBuffer = { text: "", bytes: 0, truncated: false };
     let settled = false;
     let terminationReason: string | null = null;
     let killTimer: NodeJS.Timeout | undefined;
+    let groupWaitTimer: NodeJS.Timeout | undefined;
     let sigkillSent = false;
 
     const appendFinalText = (text: string) => {
@@ -226,11 +261,13 @@ export function runClaudeDeepseek(opts: RunOptions): Promise<RunResult> {
       const markerBytes = Buffer.byteLength(FINAL_TEXT_TRUNCATED_MARKER);
       const keep = Math.max(0, MAX_STREAM_BYTES - markerBytes);
       if (finalTextBytes > keep) {
-        finalText = sliceToBytes(finalText, keep);
-        finalTextBytes = Buffer.byteLength(finalText);
+        // Existing text must lose its tail: keep the valid prefix and append ONLY the
+        // marker (never splice bytes of the new text onto the dropped tail).
+        finalText = sliceToBytes(finalText, keep) + FINAL_TEXT_TRUNCATED_MARKER;
+      } else {
+        const room = Math.max(0, keep - finalTextBytes);
+        finalText += sliceToBytes(text, room) + FINAL_TEXT_TRUNCATED_MARKER;
       }
-      const room = Math.max(0, keep - finalTextBytes);
-      finalText += sliceToBytes(text, room) + FINAL_TEXT_TRUNCATED_MARKER;
       finalTextBytes = Buffer.byteLength(finalText);
       finalTextTruncated = true;
     };
@@ -290,6 +327,10 @@ export function runClaudeDeepseek(opts: RunOptions): Promise<RunResult> {
 
     const cleanup = (clearKillTimer = true) => {
       clearTimeout(timer);
+      if (groupWaitTimer) {
+        clearTimeout(groupWaitTimer);
+        groupWaitTimer = undefined;
+      }
       if (clearKillTimer && killTimer) {
         clearTimeout(killTimer);
         killTimer = undefined;
@@ -389,21 +430,7 @@ export function runClaudeDeepseek(opts: RunOptions): Promise<RunResult> {
 
     child.stderr!.setEncoding("utf8");
     child.stderr!.on("data", (chunk: string) => {
-      if (stderrBytes >= MAX_STREAM_BYTES) {
-        stderrTruncated = true;
-        return;
-      }
-      const remaining = MAX_STREAM_BYTES - stderrBytes;
-      const chunkBytes = Buffer.byteLength(chunk);
-      if (chunkBytes <= remaining) {
-        stderrBuf += chunk;
-        stderrBytes += chunkBytes;
-      } else {
-        const kept = sliceToBytes(chunk, remaining);
-        stderrBuf += kept;
-        stderrBytes += Buffer.byteLength(kept);
-        stderrTruncated = true;
-      }
+      appendBoundedBytes(stderrBuffer, chunk, MAX_STREAM_BYTES);
     });
 
     const settleReject = (err: Error, keepKillTimer = false) => {
@@ -426,11 +453,29 @@ export function runClaudeDeepseek(opts: RunOptions): Promise<RunResult> {
         handleLine(tail);
       }
       if (terminationReason) {
-        // If grandchildren survived our SIGTERM (leader already exited), keep the
-        // SIGKILL timer armed so the rest of the process group still gets killed.
-        const keepKillTimer = groupAlive();
-        if (keepKillTimer && !killTimer && !sigkillSent) scheduleSigkill();
-        settleReject(new Error(terminationReason), keepKillTimer);
+        const reason = terminationReason;
+        if (!groupAlive()) {
+          settleReject(new Error(reason));
+          return;
+        }
+        // Leader is gone but the process group still has members (e.g. a SIGTERM-ignoring
+        // grandchild). Keep the SIGKILL timer armed and reject only once the group is gone
+        // (bounded), so callers such as shutdown() cannot exit before SIGKILL lands.
+        if (!killTimer && !sigkillSent) scheduleSigkill();
+        const waitStart = Date.now();
+        const pollGroup = () => {
+          if (settled) return;
+          if (!groupAlive()) {
+            settleReject(new Error(reason));
+            return;
+          }
+          if (Date.now() - waitStart >= KILL_GRACE_MS + 2000) {
+            settleReject(new Error(reason), true);
+            return;
+          }
+          groupWaitTimer = setTimeout(pollGroup, 50);
+        };
+        pollGroup();
         return;
       }
       const exitCode = code ?? -1;
@@ -443,16 +488,16 @@ export function runClaudeDeepseek(opts: RunOptions): Promise<RunResult> {
           exitCode,
           rawMessages,
           stdoutTruncated,
-          stderrTruncated,
+          stderrTruncated: stderrBuffer.truncated,
           finalTextTruncated,
           rawMessagesTruncated,
         });
         return;
       }
-      const stderrTail = sliceToBytes(stderrBuf, MAX_ERROR_STDERR_BYTES);
+      const stderrTail = sliceToBytes(stderrBuffer.text, MAX_ERROR_STDERR_BYTES);
       const notes: string[] = [];
       if (stdoutTruncated) notes.push("[stdout truncated]");
-      if (stderrTruncated || Buffer.byteLength(stderrBuf) > MAX_ERROR_STDERR_BYTES) {
+      if (stderrBuffer.truncated || Buffer.byteLength(stderrBuffer.text) > MAX_ERROR_STDERR_BYTES) {
         notes.push("[stderr truncated]");
       }
       const suffix = notes.length ? ` ${notes.join(" ")}` : "";

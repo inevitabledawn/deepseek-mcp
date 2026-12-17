@@ -21,6 +21,9 @@ const activeRuns = new Set<TrackedRun>();
 let shuttingDown = false;
 
 async function runTracked<T>(extra: ToolExtra, fn: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  if (shuttingDown) {
+    throw new Error("Server is shutting down.");
+  }
   const controller = new AbortController();
   const onParentAbort = () => controller.abort();
   if (extra.signal) {

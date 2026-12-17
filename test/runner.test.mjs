@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -19,10 +20,12 @@ import {
   MAX_STREAM_BYTES,
   MAX_TIMEOUT_MS,
   PERMISSION_MODES,
+  appendBoundedBytes,
   resolveContainedCwd,
   resolvePermissionMode,
   resolveTimeoutMs,
   runClaudeDeepseek,
+  sliceToBytes,
   validateSessionId,
 } from "../dist/runner.js";
 import { makeFakeClaude, restoreEnv, setManagedEnv, snapshotEnv } from "./helpers.mjs";
@@ -364,21 +367,90 @@ test("abort signal kills the worker process group and rejects", async () => {
   });
 });
 
-test("SIGTERM-ignoring grandchild is SIGKILLed after the grace period", async () => {
+test("SIGTERM-ignoring grandchild is SIGKILLed after the grace period and rejection waits for it", async () => {
   await withEnv({ OPENCODE_API_KEY: "oc_sk_test_runner" }, async () => {
+    const readyFile = path.join(fake.dir, "ready");
+    rmSync(readyFile, { force: true });
     const started = Date.now();
     await assert.rejects(
-      runClaudeDeepseek({ prompt: "HANG_TREE", sessionId: randomUUID(), timeoutMs: 200, claudeBin: fake.bin }),
-      /timed out after 200 ms/
+      runClaudeDeepseek({ prompt: "HANG_TREE", sessionId: randomUUID(), timeoutMs: 600, claudeBin: fake.bin }),
+      /timed out after 600 ms/
     );
-    const rejectedAt = Date.now();
+    const elapsed = Date.now() - started;
+    assert.equal(existsSync(readyFile), true, "grandchild readiness marker missing");
     const gcPid = readPid(path.join(fake.dir, "grandchild.pid"));
     assert.ok(gcPid > 0, "grandchild.pid missing");
-    assert.equal(isAlive(gcPid), true, "grandchild should still be alive right after leader close");
-    const died = await waitFor(() => !isAlive(gcPid), 6000, 50);
-    assert.equal(died, true, "grandchild must be SIGKILLed after the ~3 s grace");
-    assert.ok(Date.now() - rejectedAt >= 1500, "SIGKILL fired earlier than the grace period");
-    assert.ok(Date.now() - started < 7000, "grandchild cleanup took too long");
+    assert.equal(isAlive(gcPid), false, "grandchild must be dead before the run rejects");
+    assert.ok(elapsed >= 3000, `rejection happened before SIGKILL grace: ${elapsed} ms`);
+    assert.ok(elapsed < 7000, `grandchild cleanup took too long: ${elapsed} ms`);
+  });
+});
+
+test("sliceToBytes never splits surrogate pairs", () => {
+  assert.equal(sliceToBytes("a😀b", 4), "a");
+  assert.equal(sliceToBytes("😀b", 3), "");
+  assert.equal(sliceToBytes("😀b", 4), "😀");
+  assert.equal(sliceToBytes("a😀b", 5), "a😀");
+  for (const cap of [1, 2, 3, 4, 5, 6, 7]) {
+    const out = sliceToBytes("a😀b", cap);
+    assert.equal(out.isWellFormed(), true, `cap ${cap} produced invalid UTF-16`);
+    assert.ok(Buffer.byteLength(out) <= cap, `cap ${cap} exceeded`);
+    assert.ok("a😀b".startsWith(out));
+  }
+});
+
+test("appendBoundedBytes stops at multibyte boundaries and never appends after truncation", () => {
+  const buf = { text: "", bytes: 0, truncated: false };
+  appendBoundedBytes(buf, "E".repeat(MAX_STREAM_BYTES - 2), MAX_STREAM_BYTES);
+  assert.equal(buf.bytes, MAX_STREAM_BYTES - 2);
+  assert.equal(buf.truncated, false);
+  appendBoundedBytes(buf, "😀ZZZZ", MAX_STREAM_BYTES);
+  assert.equal(buf.truncated, true);
+  assert.equal(buf.text, "E".repeat(MAX_STREAM_BYTES - 2));
+  assert.equal(buf.bytes, MAX_STREAM_BYTES - 2);
+  appendBoundedBytes(buf, "more", MAX_STREAM_BYTES);
+  assert.equal(buf.text, "E".repeat(MAX_STREAM_BYTES - 2));
+  assert.equal(buf.bytes, MAX_STREAM_BYTES - 2);
+  assert.equal(buf.text.isWellFormed(), true);
+
+  const exact = { text: "", bytes: 0, truncated: false };
+  appendBoundedBytes(exact, "😀ab", 5); // 😀 (4 bytes) + "a" fits; "b" is dropped
+  assert.equal(exact.text, "😀a");
+  assert.equal(exact.bytes, 5);
+  assert.equal(exact.truncated, true);
+  appendBoundedBytes(exact, "c", 5);
+  assert.equal(exact.text, "😀a");
+  assert.equal(exact.bytes, 5);
+  appendBoundedBytes(exact, "x", 4);
+  assert.equal(exact.text, "😀a");
+});
+
+test("finalText truncation never splices after a dropped tail or splits emoji", async () => {
+  await withEnv({ OPENCODE_API_KEY: "oc_sk_test_runner" }, async () => {
+    const keep = MAX_STREAM_BYTES - Buffer.byteLength(FINAL_TEXT_TRUNCATED_MARKER);
+
+    const splice = await runClaudeDeepseek({
+      prompt: "FINAL_EMOJI_SPLICE",
+      sessionId: randomUUID(),
+      claudeBin: fake.bin,
+    });
+    assert.equal(splice.exitCode, 0);
+    assert.equal(splice.stdoutTruncated, false);
+    assert.equal(splice.finalTextTruncated, true);
+    assert.equal(splice.finalText, "F".repeat(keep - 1) + FINAL_TEXT_TRUNCATED_MARKER);
+    assert.equal(splice.finalText.isWellFormed(), true);
+    assert.ok(Buffer.byteLength(splice.finalText) <= MAX_STREAM_BYTES);
+
+    const boundary = await runClaudeDeepseek({
+      prompt: "FINAL_EMOJI_BOUNDARY",
+      sessionId: randomUUID(),
+      claudeBin: fake.bin,
+    });
+    assert.equal(boundary.exitCode, 0);
+    assert.equal(boundary.finalTextTruncated, true);
+    assert.equal(boundary.finalText, "F".repeat(keep - 3) + FINAL_TEXT_TRUNCATED_MARKER);
+    assert.equal(boundary.finalText.isWellFormed(), true);
+    assert.ok(Buffer.byteLength(boundary.finalText) <= MAX_STREAM_BYTES);
   });
 });
 

@@ -19,13 +19,20 @@ const sessionId = flag("--session-id") ?? flag("--resume") ?? "";
 const out = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
 
 if (prompt.includes("HANG_TREE")) {
-  const gc = spawn(
-    process.execPath,
-    ["-e", "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000);"],
-    { stdio: "ignore" }
-  );
+  const ready = path.join(here, "ready");
+  try {
+    fs.rmSync(ready, { force: true });
+  } catch {}
+  const gcScript =
+    "const fs = require('node:fs');" +
+    "process.on('SIGTERM', () => {});" +
+    "fs.writeFileSync(process.argv[1], 'ready');" +
+    "setInterval(() => {}, 1000);";
+  const gc = spawn(process.execPath, ["-e", gcScript, ready], { stdio: "ignore" });
   fs.writeFileSync(path.join(here, "grandchild.pid"), String(gc.pid));
   fs.writeFileSync(path.join(here, "hang.pid"), String(process.pid));
+  const deadline = Date.now() + 2000;
+  while (!fs.existsSync(ready) && Date.now() < deadline) {}
   out({ type: "system", subtype: "init", session_id: sessionId });
   setInterval(() => {}, 1000);
 } else if (prompt.includes("HANG")) {
@@ -71,6 +78,26 @@ if (prompt.includes("HANG_TREE")) {
   out({ type: "system", subtype: "init", session_id: victim });
 } else if (prompt.includes("ROTATE")) {
   out({ type: "result", result: "rotated", session_id: "11111111-1111-4111-8111-111111111111" });
+} else if (prompt.includes("FINAL_EMOJI_SPLICE")) {
+  const keepMinus1 = 4 * 1024 * 1024 - 26 - 1;
+  for (let i = 0; i < 4; i++) {
+    out({ type: "assistant", message: { content: [{ type: "text", text: "F".repeat(1000000) }] } });
+  }
+  out({
+    type: "assistant",
+    message: { content: [{ type: "text", text: "F".repeat(keepMinus1 - 4000000) + "😀TAIL" }] },
+  });
+  out({ type: "assistant", message: { content: [{ type: "text", text: "Z".repeat(40) }] } });
+} else if (prompt.includes("FINAL_EMOJI_BOUNDARY")) {
+  const keepMinus3 = 4 * 1024 * 1024 - 26 - 3;
+  for (let i = 0; i < 4; i++) {
+    out({ type: "assistant", message: { content: [{ type: "text", text: "F".repeat(1000000) }] } });
+  }
+  out({
+    type: "assistant",
+    message: { content: [{ type: "text", text: "F".repeat(keepMinus3 - 4000000) }] },
+  });
+  out({ type: "assistant", message: { content: [{ type: "text", text: "😀" + "Z".repeat(30) }] } });
 } else {
   const env = {};
   for (const k of [
