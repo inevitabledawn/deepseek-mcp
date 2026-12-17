@@ -281,7 +281,9 @@ export function register(on, options) {
             source: ringSource(meter.percent, meter.limited),
             columns: 2,
             rows: 1,
-            alt: meter.label + ' ' + meter.percent + '%',
+            // Single-space alt: image-less surfaces still draw the adjacent label text,
+            // so a descriptive alt would duplicate the metric.
+            alt: ' ',
           }))
           children.push(lineText(meterTextRuns(meter).map(span)))
         }
@@ -290,7 +292,8 @@ export function register(on, options) {
       // Centered one-cell-tall row: nowrap + hidden overflow keep the sectors on a single line on
       // every surface and width; Image rows:1 and Text maxLines:1 are the height floor. size and
       // mono are ignored by the terminal and keep the rings and spacing even in the Desktop app.
-      // Surfaces that cannot draw pictures show each Image's dim alt text instead.
+      // Surfaces that cannot draw pictures show the dim alt text instead: "OpenCode" for the icon
+      // and a blank space for each ring, leaving the inline labels as the only metric text.
       return Box({
         flexDirection: 'row',
         justifyContent: 'center',

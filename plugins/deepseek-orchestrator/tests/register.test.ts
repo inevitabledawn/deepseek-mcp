@@ -159,12 +159,13 @@ function expectIcon(child: any) {
   expect(bytes.length).toBe(536)
 }
 
-function expectRingImage(child: any, alt: string, percent: number, limited = false) {
+function expectRingImage(child: any, percent: number, limited = false) {
   expect(child.type).toBe('Image')
   expect(child.children).toBeUndefined()
   expect(child.props.columns).toBe(2)
   expect(child.props.rows).toBe(1)
-  expect(child.props.alt).toBe(alt)
+  // Single-space alt keeps image-less terminal fallback from duplicating the adjacent label text.
+  expect(child.props.alt).toBe(' ')
   expect(Object.keys(child.props.source).sort()).toEqual(['height', 'rgba', 'width'])
   expect(child.props.source.width).toBe(RING_SIZE)
   expect(child.props.source.height).toBe(RING_SIZE)
@@ -202,7 +203,7 @@ async function expectUsageBand(
   for (let i = 0; i < meters.length; i++) {
     const meter = meters[i]
     if (i > 0) expectLineText(children[index++], '  │  ', surface)
-    expectRingImage(children[index++], `${meter.label} ${meter.percent}%`, meter.percent, !!meter.limited)
+    expectRingImage(children[index++], meter.percent, !!meter.limited)
     expectLineText(children[index++], ` ${meter.label} ${meter.percent}%`, surface)
   }
   if (options.counter) expectLineText(children[index++], options.counter, surface)
@@ -462,9 +463,10 @@ test('session.start fetches usage and the band shows the centered ring row with 
 
   const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
   const { tree, children } = await expectUsageBand(ui, METERS_OK)
-  // Four Image leaves: the OpenCode icon at the far left, then one ring per meter.
+  // Four Image leaves: the OpenCode icon at the far left, then one ring per meter whose blank alt
+  // adds no duplicate metric text on image-less terminals.
   const images = children.filter(child => child.type === 'Image')
-  expect(images.map(image => image.props.alt)).toEqual(['OpenCode', '5h 30%', '7d 45%', 'mo 50%'])
+  expect(images.map(image => image.props.alt)).toEqual(['OpenCode', ' ', ' ', ' '])
 
   // Sector texts: dim "5h" label, plain "30%" percent, dim │ dividers.
   const label = collectNodes(tree, node => node.type === 'Text' && aggregateText(node) === ' 5h ')
