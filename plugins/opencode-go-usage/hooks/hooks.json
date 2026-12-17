@@ -1,0 +1,4 @@
+{
+  "description": "Draws the OpenCode Go usage limits above the prompt and refreshes them at session start and after each turn",
+  "modules": ["./register.js"]
+}

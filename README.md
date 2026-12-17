@@ -86,7 +86,7 @@ Same fields, but requires `session_id` and resumes that session.
 
 ## Claude Code plugin: native Agent routing + orchestration prompt section
 
-The repo root is a local Claude Code plugin marketplace (`deepseek-local`) with one plugin, `plugins/deepseek-orchestrator`.
+The repo root is a local Claude Code plugin marketplace (`deepseek-local`) with two plugins: `plugins/deepseek-orchestrator` (below) and `plugins/opencode-go-usage` (further down).
 
 - **What it does:** a `tool.call` hook intercepts native `Agent` / `Task` tool calls in top-level Claude Code sessions and runs them through the user-scope `deepseek` MCP server instead, returning the worker's `final_text` as the Agent tool result. Inside the worker child (`OPENCODE_GO_WORKER=1`) the hook stands down, so nested Agent calls run natively. A `prompt.compose` hook appends a session-scoped `deepseek-orchestrator:worker-orchestration` system prompt section (which survives compaction) telling Claude how to orchestrate DeepSeek workers, and the plugin ships a matching `worker-orchestration` skill.
 - **Requirements:** Claude Code 2.1.347+ (validated there), Node.js, and the `deepseek` MCP server registered at user scope (see [Install](#install)).
@@ -101,6 +101,29 @@ The repo root is a local Claude Code plugin marketplace (`deepseek-local`) with 
 - **Disable:** `claude plugin disable deepseek-orchestrator@deepseek-local --scope user` (or `/plugin` inside Claude Code).
 - **Permissions:** workers registered with `OPENCODE_GO_ALLOW_BYPASS=1` and `OPENCODE_GO_WORKER_MODE=bypassPermissions` can also run shell commands without prompts; otherwise the default `acceptEdits` mode only lets them edit files.
 - **Limitations:** the hook covers native `Agent`/`Task` tool calls only. Forked skills/commands, workflows, teammate `SendMessage`, and agent-forks bypass `tool.call` and are not routed. `$`/MCP failures (server unreachable, `isError`, non-zero worker exit) come back as error results rather than worker reports. Nested workers are not intercepted: they run their own native Agent calls.
+
+---
+
+## Claude Code plugin: OpenCode Go usage band
+
+The marketplace also ships `plugins/opencode-go-usage`, a small mod that draws one compact row above the prompt (Claude Desktop Code tab, terminal, VS Code) with your OpenCode Go usage limits:
+
+```text
+Go 5h 30% · 7d 45% · mo 50%
+```
+
+- **What it shows:** rolling 5-hour usage (`5h`), weekly usage (`7d`), and monthly usage (`mo`) as whole-number percents from `GET https://opencode.ai/inference/go/v1/usage` (Bearer auth). A meter whose `status` is `rate-limited` is drawn red and bold in the same row. Missing meters are skipped.
+- **Key:** read from `~/.config/opencode-go/api_key` (trimmed; the same Go key as the MCP server, Models-only scope is enough). The key never leaves the hook and is never logged.
+- **Fallback:** if the key file is missing/empty, the API returns 401/403/other non-200, the request fails, or the body is not a usage response, the row shows a dim `Go —` instead of failing. Nested DeepSeek workers (`OPENCODE_GO_WORKER=1`) skip the mod entirely (no fetch, no row).
+- **Refresh:** fetches at `session.start`, after each main-conversation turn completes (`turn.complete`, not subagent turns), and lazily on `ui.render` when the cached value is older than 60 s. Requests are deduped while in flight and time out after 10 s; the hook never blocks on or awaits the fetch. Cache lives in module memory.
+- **Requirements:** Claude Code 2.1.347+ (mods with `AbovePrompt` rows).
+- **Install** (after the marketplace is added or updated from this repo):
+
+  ```bash
+  claude plugin install opencode-go-usage@deepseek-local --scope user
+  ```
+
+- **Disable:** `claude plugin disable opencode-go-usage@deepseek-local --scope user` (or `/plugin` inside Claude Code).
 
 ---
 

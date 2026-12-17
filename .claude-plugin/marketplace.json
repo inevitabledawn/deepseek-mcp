@@ -9,6 +9,11 @@
       "name": "deepseek-orchestrator",
       "source": "./plugins/deepseek-orchestrator",
       "description": "Intercepts native Agent/Task subagent calls and runs them on the user-scope deepseek MCP server; adds a worker-orchestration system prompt section and skill."
+    },
+    {
+      "name": "opencode-go-usage",
+      "source": "./plugins/opencode-go-usage",
+      "description": "Shows OpenCode Go usage limits (5h rolling, 7d weekly, monthly) as a compact band above the prompt."
     }
   ]
 }
