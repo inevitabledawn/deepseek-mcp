@@ -84,6 +84,26 @@ Same fields, but requires `session_id` and resumes that session.
 
 ---
 
+## Claude Code plugin: native Agent routing + orchestration prompt section
+
+The repo root is a local Claude Code plugin marketplace (`deepseek-local`) with one plugin, `plugins/deepseek-orchestrator`.
+
+- **What it does:** a `tool.call` hook intercepts native `Agent` / `Task` tool calls in top-level Claude Code sessions and runs them through the user-scope `deepseek` MCP server instead, returning the worker's `final_text` as the Agent tool result. Inside the worker child (`OPENCODE_GO_WORKER=1`) the hook stands down, so nested Agent calls run natively. A `prompt.compose` hook appends a session-scoped `deepseek-orchestrator:worker-orchestration` system prompt section (which survives compaction) telling Claude how to orchestrate DeepSeek workers, and the plugin ships a matching `worker-orchestration` skill.
+- **Requirements:** Claude Code 2.1.347+ (validated there), Node.js, and the `deepseek` MCP server registered at user scope (see [Install](#install)).
+- **Install:**
+
+  ```bash
+  claude plugin validate /absolute/path/to/deepseek-mcp
+  claude plugin marketplace add /absolute/path/to/deepseek-mcp
+  claude plugin install deepseek-orchestrator@deepseek-local --scope user
+  ```
+
+- **Disable:** `claude plugin disable deepseek-orchestrator@deepseek-local --scope user` (or `/plugin` inside Claude Code).
+- **Permissions:** workers registered with `OPENCODE_GO_ALLOW_BYPASS=1` and `OPENCODE_GO_WORKER_MODE=bypassPermissions` can also run shell commands without prompts; otherwise the default `acceptEdits` mode only lets them edit files.
+- **Limitations:** the hook covers native `Agent`/`Task` tool calls only. Forked skills/commands, workflows, teammate `SendMessage`, and agent-forks bypass `tool.call` and are not routed. `$`/MCP failures (server unreachable, `isError`, non-zero worker exit) come back as error results rather than worker reports. Nested workers are not intercepted: they run their own native Agent calls.
+
+---
+
 ## Security notes
 
 - **Key handling:** the OpenCode Go key is read only from `OPENCODE_API_KEY` in the MCP server env. There is no per-call `api_key` argument and no fallback to inherited Anthropic or DeepSeek credentials — a parent credential is never sent to the Go endpoint.

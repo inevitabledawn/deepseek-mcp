@@ -1,0 +1,8 @@
+{
+  "name": "deepseek-orchestrator",
+  "version": "0.1.0",
+  "description": "Routes native Agent/Task subagent calls to the DeepSeek worker MCP server (deepseek) and tells Claude how to orchestrate DeepSeek workers.",
+  "author": {
+    "name": "arkyira"
+  }
+}

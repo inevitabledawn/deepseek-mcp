@@ -1,0 +1,14 @@
+{
+  "name": "deepseek-local",
+  "description": "Local plugins: routes Claude Code Agent tool calls to a DeepSeek worker",
+  "owner": {
+    "name": "arkyira"
+  },
+  "plugins": [
+    {
+      "name": "deepseek-orchestrator",
+      "source": "./plugins/deepseek-orchestrator",
+      "description": "Intercepts native Agent/Task subagent calls and runs them on the user-scope deepseek MCP server; adds a worker-orchestration system prompt section and skill."
+    }
+  ]
+}
