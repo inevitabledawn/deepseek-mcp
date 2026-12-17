@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { realpathSync } from "node:fs";
+import { realpathSync, statSync } from "node:fs";
 import path from "node:path";
 import { buildDeepseekEnv } from "./env.js";
 
@@ -30,25 +30,28 @@ export interface RunResult {
   rawMessages: unknown[];
   stdoutTruncated: boolean;
   stderrTruncated: boolean;
+  finalTextTruncated: boolean;
   rawMessagesTruncated: boolean;
 }
 
 interface StreamMessage {
   type?: string;
   subtype?: string;
-  session_id?: string;
+  session_id?: unknown;
   result?: string;
   message?: {
-    content?: Array<{ type?: string; text?: string }>;
-  };
+    content?: unknown;
+  } | null;
 }
 
 export const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export const DEFAULT_TIMEOUT_MS = 30 * 60 * 1000;
 export const MAX_TIMEOUT_MS = 86_400_000;
+/** Per-line, stderr, rawMessages and finalText caps, in bytes (UTF-8). */
 export const MAX_STREAM_BYTES = 4 * 1024 * 1024;
 export const MAX_RAW_MESSAGES = 1000;
+export const FINAL_TEXT_TRUNCATED_MARKER = "\n…[final text truncated]";
 const MAX_ERROR_STDERR_BYTES = 4096;
 const KILL_GRACE_MS = 3000;
 
@@ -64,25 +67,24 @@ export const PERMISSION_MODES = [
 export const DEFAULT_PERMISSION_MODE = "acceptEdits";
 
 export function validateSessionId(value: string, label = "session_id"): string {
-  if (!UUID_RE.test(value)) {
-    throw new Error(`Invalid ${label}: must be a UUID (got ${JSON.stringify(value.slice(0, 80))}).`);
+  if (typeof value !== "string" || !UUID_RE.test(value)) {
+    throw new Error(`Invalid ${label}: must be a UUID (got ${JSON.stringify(String(value).slice(0, 80))}).`);
   }
   return value;
 }
 
 export function resolveTimeoutMs(timeoutMs?: number): number {
   if (timeoutMs === undefined) return DEFAULT_TIMEOUT_MS;
-  if (typeof timeoutMs !== "number" || !Number.isFinite(timeoutMs)) {
-    throw new Error("timeout_ms must be a finite number of milliseconds.");
+  if (typeof timeoutMs !== "number" || !Number.isFinite(timeoutMs) || !Number.isInteger(timeoutMs)) {
+    throw new Error("timeout_ms must be an integer number of milliseconds.");
   }
-  const ms = Math.floor(timeoutMs);
-  if (ms <= 0) {
+  if (timeoutMs <= 0) {
     throw new Error(`timeout_ms must be > 0 (got ${timeoutMs}).`);
   }
-  if (ms > MAX_TIMEOUT_MS) {
+  if (timeoutMs > MAX_TIMEOUT_MS) {
     throw new Error(`timeout_ms must be <= ${MAX_TIMEOUT_MS} ms (24 h); got ${timeoutMs}.`);
   }
-  return ms;
+  return timeoutMs;
 }
 
 export function resolvePermissionMode(
@@ -126,7 +128,30 @@ export function resolveContainedCwd(cwd?: string, serverCwd: string = process.cw
       `cwd ${JSON.stringify(cwd)} resolves outside the MCP server cwd ${JSON.stringify(root)}; access denied.`
     );
   }
+  let isDirectory = false;
+  try {
+    isDirectory = statSync(candidate).isDirectory();
+  } catch {
+    isDirectory = false;
+  }
+  if (!isDirectory) {
+    throw new Error(`Invalid cwd ${JSON.stringify(cwd)}: path is not a directory.`);
+  }
   return candidate;
+}
+
+/** Returns the longest prefix of `str` whose UTF-8 byte length is <= maxBytes. */
+function sliceToBytes(str: string, maxBytes: number): string {
+  if (maxBytes <= 0) return "";
+  if (Buffer.byteLength(str) <= maxBytes) return str;
+  let lo = 0;
+  let hi = str.length;
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    if (Buffer.byteLength(str.slice(0, mid)) <= maxBytes) lo = mid;
+    else hi = mid - 1;
+  }
+  return str.slice(0, lo);
 }
 
 export function runClaudeDeepseek(opts: RunOptions): Promise<RunResult> {
@@ -172,17 +197,50 @@ export function runClaudeDeepseek(opts: RunOptions): Promise<RunResult> {
     });
 
     const rawMessages: unknown[] = [];
+    let rawMessagesBytes = 0;
     let rawMessagesTruncated = false;
     let finalText = "";
+    let finalTextBytes = 0;
+    let finalTextTruncated = false;
     let resolvedSessionId = opts.sessionId ?? opts.resume ?? "";
     let stdoutBuf = "";
+    let lineBytes = 0;
+    let lineOverflow = false;
     let stdoutTruncated = false;
-    let discardingLine = false;
     let stderrBuf = "";
+    let stderrBytes = 0;
     let stderrTruncated = false;
     let settled = false;
     let terminationReason: string | null = null;
     let killTimer: NodeJS.Timeout | undefined;
+    let sigkillSent = false;
+
+    const appendFinalText = (text: string) => {
+      if (finalTextTruncated) return;
+      const addBytes = Buffer.byteLength(text);
+      if (finalTextBytes + addBytes <= MAX_STREAM_BYTES) {
+        finalText += text;
+        finalTextBytes += addBytes;
+        return;
+      }
+      const markerBytes = Buffer.byteLength(FINAL_TEXT_TRUNCATED_MARKER);
+      const keep = Math.max(0, MAX_STREAM_BYTES - markerBytes);
+      if (finalTextBytes > keep) {
+        finalText = sliceToBytes(finalText, keep);
+        finalTextBytes = Buffer.byteLength(finalText);
+      }
+      const room = Math.max(0, keep - finalTextBytes);
+      finalText += sliceToBytes(text, room) + FINAL_TEXT_TRUNCATED_MARKER;
+      finalTextBytes = Buffer.byteLength(finalText);
+      finalTextTruncated = true;
+    };
+
+    const replaceFinalText = (text: string) => {
+      finalText = "";
+      finalTextBytes = 0;
+      finalTextTruncated = false;
+      appendFinalText(text);
+    };
 
     const killGroup = (signal: NodeJS.Signals) => {
       if (child.pid === undefined) return;
@@ -197,12 +255,30 @@ export function runClaudeDeepseek(opts: RunOptions): Promise<RunResult> {
       }
     };
 
+    const groupAlive = (): boolean => {
+      if (child.pid === undefined) return false;
+      try {
+        process.kill(-child.pid, 0);
+        return true;
+      } catch (err) {
+        return (err as NodeJS.ErrnoException).code === "EPERM";
+      }
+    };
+
+    const scheduleSigkill = () => {
+      killTimer = setTimeout(() => {
+        killTimer = undefined;
+        sigkillSent = true;
+        killGroup("SIGKILL");
+      }, KILL_GRACE_MS);
+      killTimer.unref();
+    };
+
     const terminate = (reason: string) => {
       if (settled || terminationReason) return;
       terminationReason = reason;
       killGroup("SIGTERM");
-      killTimer = setTimeout(() => killGroup("SIGKILL"), KILL_GRACE_MS);
-      killTimer.unref();
+      scheduleSigkill();
     };
 
     const timer = setTimeout(() => {
@@ -212,83 +288,128 @@ export function runClaudeDeepseek(opts: RunOptions): Promise<RunResult> {
     const onAbort = () => terminate("Worker aborted by caller.");
     opts.signal?.addEventListener("abort", onAbort, { once: true });
 
-    const cleanup = () => {
+    const cleanup = (clearKillTimer = true) => {
       clearTimeout(timer);
-      if (killTimer) clearTimeout(killTimer);
+      if (clearKillTimer && killTimer) {
+        clearTimeout(killTimer);
+        killTimer = undefined;
+      }
       opts.signal?.removeEventListener("abort", onAbort);
     };
 
     const handleLine = (line: string) => {
       if (!line.trim()) return;
-      let parsed: StreamMessage | null = null;
+      let value: unknown;
       try {
-        parsed = JSON.parse(line) as StreamMessage;
+        value = JSON.parse(line);
       } catch {
         // Non-JSON line; surface via callback but skip parsing.
         opts.onStreamMessage?.(line, null);
         return;
       }
-      if (rawMessages.length < MAX_RAW_MESSAGES) {
-        rawMessages.push(parsed);
-      } else {
-        rawMessagesTruncated = true;
+      if (value === null || typeof value !== "object" || Array.isArray(value)) {
+        // Non-object JSON (null/array/primitive) is not a stream-json message.
+        opts.onStreamMessage?.(line, null);
+        return;
       }
-      if (parsed.session_id) resolvedSessionId = parsed.session_id;
-      if (parsed.type === "assistant" && Array.isArray(parsed.message?.content)) {
-        for (const block of parsed.message!.content!) {
-          if (block.type === "text" && typeof block.text === "string") {
-            finalText += block.text;
+      const parsed = value as StreamMessage;
+
+      const lineSize = Buffer.byteLength(line);
+      if (rawMessages.length >= MAX_RAW_MESSAGES || rawMessagesBytes + lineSize > MAX_STREAM_BYTES) {
+        rawMessagesTruncated = true;
+      } else {
+        rawMessages.push(parsed);
+        rawMessagesBytes += lineSize;
+      }
+
+      // Only trust session ids from system/result events and only if they are well-formed UUIDs.
+      if (
+        typeof parsed.session_id === "string" &&
+        UUID_RE.test(parsed.session_id) &&
+        (parsed.type === "system" || parsed.type === "result")
+      ) {
+        resolvedSessionId = parsed.session_id;
+      }
+
+      if (parsed.type === "assistant" && parsed.message && typeof parsed.message === "object") {
+        const content = parsed.message.content;
+        if (Array.isArray(content)) {
+          for (const block of content) {
+            if (
+              block &&
+              typeof block === "object" &&
+              (block as { type?: unknown }).type === "text" &&
+              typeof (block as { text?: unknown }).text === "string"
+            ) {
+              appendFinalText((block as { text: string }).text);
+            }
           }
         }
       }
       if (parsed.type === "result" && typeof parsed.result === "string") {
-        finalText = parsed.result;
+        replaceFinalText(parsed.result);
       }
       opts.onStreamMessage?.(line, parsed);
     };
 
     child.stdout!.setEncoding("utf8");
     child.stdout!.on("data", (chunk: string) => {
-      let data = chunk;
-      if (discardingLine) {
-        const nl = data.indexOf("\n");
-        if (nl === -1) return;
-        data = data.slice(nl + 1);
-        discardingLine = false;
-      }
-      stdoutBuf += data;
-      let nl: number;
-      while ((nl = stdoutBuf.indexOf("\n")) !== -1) {
-        const line = stdoutBuf.slice(0, nl);
-        stdoutBuf = stdoutBuf.slice(nl + 1);
-        handleLine(line);
-      }
-      if (stdoutBuf.length > MAX_STREAM_BYTES) {
-        stdoutBuf = "";
-        stdoutTruncated = true;
-        discardingLine = true;
+      let pos = 0;
+      while (pos < chunk.length) {
+        const nl = chunk.indexOf("\n", pos);
+        const piece = nl === -1 ? chunk.slice(pos) : chunk.slice(pos, nl);
+        if (piece.length > 0 && !lineOverflow) {
+          const pieceBytes = Buffer.byteLength(piece);
+          if (lineBytes + pieceBytes > MAX_STREAM_BYTES) {
+            // Oversized line: stop buffering it, skip it when its newline arrives,
+            // and keep reading subsequent lines so a later result event is still seen.
+            lineOverflow = true;
+            lineBytes = 0;
+            stdoutBuf = "";
+            stdoutTruncated = true;
+          } else {
+            stdoutBuf += piece;
+            lineBytes += pieceBytes;
+          }
+        }
+        if (nl === -1) break;
+        if (lineOverflow) {
+          lineOverflow = false;
+          lineBytes = 0;
+          stdoutBuf = "";
+        } else {
+          const line = stdoutBuf;
+          stdoutBuf = "";
+          lineBytes = 0;
+          handleLine(line);
+        }
+        pos = nl + 1;
       }
     });
 
     child.stderr!.setEncoding("utf8");
     child.stderr!.on("data", (chunk: string) => {
-      if (stderrBuf.length >= MAX_STREAM_BYTES) {
+      if (stderrBytes >= MAX_STREAM_BYTES) {
         stderrTruncated = true;
         return;
       }
-      const remaining = MAX_STREAM_BYTES - stderrBuf.length;
-      if (chunk.length > remaining) {
-        stderrBuf += chunk.slice(0, remaining);
-        stderrTruncated = true;
-      } else {
+      const remaining = MAX_STREAM_BYTES - stderrBytes;
+      const chunkBytes = Buffer.byteLength(chunk);
+      if (chunkBytes <= remaining) {
         stderrBuf += chunk;
+        stderrBytes += chunkBytes;
+      } else {
+        const kept = sliceToBytes(chunk, remaining);
+        stderrBuf += kept;
+        stderrBytes += Buffer.byteLength(kept);
+        stderrTruncated = true;
       }
     });
 
-    const settleReject = (err: Error) => {
+    const settleReject = (err: Error, keepKillTimer = false) => {
       if (settled) return;
       settled = true;
-      cleanup();
+      cleanup(!keepKillTimer);
       reject(err);
     };
 
@@ -298,13 +419,18 @@ export function runClaudeDeepseek(opts: RunOptions): Promise<RunResult> {
 
     child.on("close", (code, signal) => {
       if (settled) return;
-      if (!discardingLine && stdoutBuf.length > 0) {
+      if (!lineOverflow && stdoutBuf.length > 0) {
         const tail = stdoutBuf;
         stdoutBuf = "";
+        lineBytes = 0;
         handleLine(tail);
       }
       if (terminationReason) {
-        settleReject(new Error(terminationReason));
+        // If grandchildren survived our SIGTERM (leader already exited), keep the
+        // SIGKILL timer armed so the rest of the process group still gets killed.
+        const keepKillTimer = groupAlive();
+        if (keepKillTimer && !killTimer && !sigkillSent) scheduleSigkill();
+        settleReject(new Error(terminationReason), keepKillTimer);
         return;
       }
       const exitCode = code ?? -1;
@@ -318,14 +444,17 @@ export function runClaudeDeepseek(opts: RunOptions): Promise<RunResult> {
           rawMessages,
           stdoutTruncated,
           stderrTruncated,
+          finalTextTruncated,
           rawMessagesTruncated,
         });
         return;
       }
-      const stderrTail = stderrBuf.slice(0, MAX_ERROR_STDERR_BYTES);
+      const stderrTail = sliceToBytes(stderrBuf, MAX_ERROR_STDERR_BYTES);
       const notes: string[] = [];
       if (stdoutTruncated) notes.push("[stdout truncated]");
-      if (stderrTruncated || stderrBuf.length > MAX_ERROR_STDERR_BYTES) notes.push("[stderr truncated]");
+      if (stderrTruncated || Buffer.byteLength(stderrBuf) > MAX_ERROR_STDERR_BYTES) {
+        notes.push("[stderr truncated]");
+      }
       const suffix = notes.length ? ` ${notes.join(" ")}` : "";
       const signalNote = signal ? ` (signal ${signal})` : "";
       const err = new Error(

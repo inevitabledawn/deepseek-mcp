@@ -45,9 +45,12 @@ test("key comes only from OPENCODE_API_KEY, never parent Anthropic/DeepSeek toke
   withEnv({ ANTHROPIC_API_KEY: "parent-api-key" }, () => {
     assert.throws(() => buildDeepseekEnv(), /OPENCODE_API_KEY/);
   });
-  withEnv({ OPENCODE_API_KEY: "oc_sk_env", ANTHROPIC_AUTH_TOKEN: "parent-anthropic" }, () => {
+  withEnv({ OPENCODE_API_KEY: "   " }, () => {
+    assert.throws(() => buildDeepseekEnv(), /OPENCODE_API_KEY/);
+  });
+  withEnv({ OPENCODE_API_KEY: "  oc_sk_trimmed  ", ANTHROPIC_AUTH_TOKEN: "parent-anthropic" }, () => {
     const env = buildDeepseekEnv();
-    assert.equal(env.ANTHROPIC_AUTH_TOKEN, "oc_sk_env");
+    assert.equal(env.ANTHROPIC_AUTH_TOKEN, "oc_sk_trimmed");
   });
 });
 
@@ -95,6 +98,18 @@ test("scrubs credential/routing families from the child env and keeps ordinary v
       LC_ALL: "C",
       LANG: "en_US.UTF-8",
       TERM: "xterm-256color",
+      // lower/mixed-case variants that Windows-style env blocks can carry
+      "anthropic_api_key": "lower-anthropic",
+      "anthropic_custom_headers": "x-lower: 1",
+      "openai_api_key": "lower-openai",
+      "github_token": "lower-gh",
+      "gh_token": "lower-gh2",
+      "npm_token": "lower-npm",
+      "openCode_api_key": "lower-opencode",
+      "claude_code_use_bedrock": "1",
+      "claudecode": "1",
+      "google_application_credentials": "/tmp/lower-gcp.json",
+      "aws_secret_access_key": "lower-aws",
     },
     () => {
       const env = buildDeepseekEnv();
@@ -133,6 +148,17 @@ test("scrubs credential/routing families from the child env and keeps ordinary v
         "GITHUB_TOKEN",
         "GH_TOKEN",
         "NPM_TOKEN",
+        "anthropic_api_key",
+        "anthropic_custom_headers",
+        "openai_api_key",
+        "github_token",
+        "gh_token",
+        "npm_token",
+        "openCode_api_key",
+        "claude_code_use_bedrock",
+        "claudecode",
+        "google_application_credentials",
+        "aws_secret_access_key",
       ]) {
         assert.equal(env[k], undefined, `${k} should not reach the child`);
       }
@@ -151,13 +177,23 @@ test("scrubs credential/routing families from the child env and keeps ordinary v
   );
 });
 
-test("isStrippedEnvKey honors the CLAUDE_CONFIG_DIR exception", () => {
+test("isStrippedEnvKey is case-insensitive and honors the CLAUDE_CONFIG_DIR exception", () => {
   assert.equal(isStrippedEnvKey("CLAUDE_CONFIG_DIR"), false);
+  assert.equal(isStrippedEnvKey("claude_config_dir"), false);
   assert.equal(isStrippedEnvKey("CLAUDE_CODE_USE_BEDROCK"), true);
-  assert.equal(isStrippedEnvKey("ANTHROPIC_CUSTOM_HEADERS"), true);
-  assert.equal(isStrippedEnvKey("OPENCODE_API_KEY"), true);
-  assert.equal(isStrippedEnvKey("GITHUB_TOKEN"), true);
+  assert.equal(isStrippedEnvKey("claude_code_use_bedrock"), true);
+  assert.equal(isStrippedEnvKey("Anthropic_Custom_Headers"), true);
+  assert.equal(isStrippedEnvKey("anthropic_custom_headers"), true);
+  assert.equal(isStrippedEnvKey("openCode_api_key"), true);
+  assert.equal(isStrippedEnvKey("github_token"), true);
+  assert.equal(isStrippedEnvKey("GitHub_Token"), true);
+  assert.equal(isStrippedEnvKey("Gh_Token"), true);
+  assert.equal(isStrippedEnvKey("npm_token"), true);
+  assert.equal(isStrippedEnvKey("claude_plugin_root"), true);
+  assert.equal(isStrippedEnvKey("CLAUDECODE"), true);
+  assert.equal(isStrippedEnvKey("claudecode"), true);
   assert.equal(isStrippedEnvKey("PATH"), false);
+  assert.equal(isStrippedEnvKey("path"), false);
 });
 
 test("parent process.env is untouched", () => {

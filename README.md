@@ -22,7 +22,7 @@ Clone, build, and register the server with Claude Code (pointing at `dist/index.
 git clone https://github.com/inevitabledawn/deepseek-mcp.git
 cd deepseek-mcp
 npm ci && npm run build
-claude mcp add deepseek -e OPENCODE_API_KEY=oc_sk-your-key -- node /absolute/path/to/deepseek-mcp/dist/index.js
+claude mcp add deepseek -e OPENCODE_API_KEY=oc_sk_... -- node /absolute/path/to/deepseek-mcp/dist/index.js
 ```
 
 Scopes: default is local to the current project; add `-s user` for all projects, or `-s project` to commit `.mcp.json` (leave the key out and let each teammate export `OPENCODE_API_KEY`).
@@ -68,7 +68,7 @@ Available Go models include `deepseek-v4.1-flash` (default) and `deepseek-v4-pro
 | `cwd` | string | | Working directory. Defaults to the MCP server's launch cwd; must resolve (realpath) to that directory or a path under it |
 | `model` | string | | Override primary model (default `deepseek-v4.1-flash`) |
 | `permission_mode` | enum | | `manual` / `acceptEdits` / `auto` / `dontAsk` / `plan` / `bypassPermissions` (see below) |
-| `timeout_ms` | integer | | Hard timeout in ms (`> 0` and `<= 86,400,000`; default `1,800,000` = 30 min) |
+| `timeout_ms` | integer | | Hard timeout in ms (integer `> 0` and `<= 86,400,000`; default `1,800,000` = 30 min) |
 
 Returns `{ session_id, final_text, exit_code, message_count }` plus the final text and session id as content.
 
@@ -76,7 +76,7 @@ Returns `{ session_id, final_text, exit_code, message_count }` plus the final te
 
 Same fields, but requires `session_id` and resumes that session.
 
-**Session origin:** `deepseek-reply` only accepts `session_id` values issued by this MCP server process since it started (an in-memory registry populated by successful `deepseek` calls). Sessions from earlier server runs or foreign Claude Code sessions are rejected, so `--resume` cannot be pointed at an arbitrary local transcript to forward it to Go. Restarting the server clears the registry.
+**Session origin:** `deepseek` always returns the server-generated UUID (session ids reported by the CLI on stdout are ignored and never enter the registry; failed runs are not registered). `deepseek-reply` only accepts `session_id` values issued by this MCP server process since it started (an in-memory registry populated by successful `deepseek` calls), and the caller-supplied id stays authoritative in the reply. Sessions from earlier server runs or foreign Claude Code sessions are rejected, so `--resume` cannot be pointed at an arbitrary local transcript to forward it to Go. Resume only works for sessions issued since server start, and CLI-side session id rotation is not tracked — keep using the id returned by `deepseek`. Restarting the server clears the registry.
 
 **Permission modes:** the default comes from `OPENCODE_GO_WORKER_MODE` (default `acceptEdits`); an explicit `permission_mode` arg overrides it. `bypassPermissions` is accepted only when `OPENCODE_GO_ALLOW_BYPASS=1` is set in the MCP server env — otherwise the call fails closed with an error.
 
@@ -107,11 +107,12 @@ The repo root is a local Claude Code plugin marketplace (`deepseek-local`) with 
 ## Security notes
 
 - **Key handling:** the OpenCode Go key is read only from `OPENCODE_API_KEY` in the MCP server env. There is no per-call `api_key` argument and no fallback to inherited Anthropic or DeepSeek credentials — a parent credential is never sent to the Go endpoint.
-- **Env scrubbing:** the child env is built by blocklist, not wholesale inheritance. Stripped: every `ANTHROPIC_*` (including `ANTHROPIC_CUSTOM_HEADERS`, API keys, Bedrock/Vertex base URLs), `CLAUDE_CODE_*`, `CLAUDECODE` / `CLAUDECODE_*`, `CLAUDE_*` except `CLAUDE_CONFIG_DIR`, `OPENAI_*`, `DEEPSEEK_*`, `GEMINI_*`, `GOOGLE_*`, `GCP_*`, `AWS_*`, `AZURE_*`, `VERTEX_*`, `OPENCODE_*` (including `OPENCODE_API_KEY`, so the worker cannot make nested OpenCode calls), and exact `GITHUB_TOKEN`, `GH_TOKEN`, `NPM_TOKEN`. Ordinary vars such as `PATH`, `HOME`, `USER`, `SHELL`, `TMPDIR`, `LANG`, `LC_*`, `TERM`, `XDG_*`, `SSH_AUTH_SOCK` pass through. The parent process env is never mutated.
+- **Env scrubbing:** the child env is built by blocklist, not wholesale inheritance; matching is case-insensitive (Windows env keys can be lowercase/mixed-case). Stripped: every `ANTHROPIC_*` (including `ANTHROPIC_CUSTOM_HEADERS`, API keys, Bedrock/Vertex base URLs), `CLAUDE_CODE_*`, `CLAUDECODE` / `CLAUDECODE_*`, `CLAUDE_*` except `CLAUDE_CONFIG_DIR`, `OPENAI_*`, `DEEPSEEK_*`, `GEMINI_*`, `GOOGLE_*`, `GCP_*`, `AWS_*`, `AZURE_*`, `VERTEX_*`, `OPENCODE_*` (including `OPENCODE_API_KEY`, so the worker cannot make nested OpenCode calls), and exact `GITHUB_TOKEN`, `GH_TOKEN`, `NPM_TOKEN`. Ordinary vars such as `PATH`, `HOME`, `USER`, `SHELL`, `TMPDIR`, `LANG`, `LC_*`, `TERM`, `XDG_*`, `SSH_AUTH_SOCK` pass through. A whitespace-only `OPENCODE_API_KEY` is rejected. The parent process env is never mutated.
 - **cwd confinement:** requested `cwd` is canonicalized with `realpath` and must equal or be under the realpath of the MCP server's launch cwd. Symlinks are resolved, nonexistent paths fail, and outside paths are rejected before spawning. The default cwd is the server launch cwd.
-- **Argument safety:** `session_id` must match the UUID regex before `--resume`/`--session-id` is passed, and `--` is always placed immediately before the prompt positional so a prompt starting with `-` is never parsed as a flag.
+- **Argument safety:** `session_id` must match the UUID regex before `--resume`/`--session-id` is passed, and `--` is always placed immediately before the prompt positional so a prompt starting with `-` is never parsed as a flag. Non-object JSON lines (e.g. `null`, arrays) and malformed content blocks from stdout are ignored without crashing the server.
 - **Opt-in bypass:** `bypassPermissions` requires `OPENCODE_GO_ALLOW_BYPASS=1` on the MCP server; it is never enabled implicitly.
-- **Process lifecycle:** the child is spawned detached in its own process group. Timeout, caller abort, or MCP request cancellation kills the whole group (`SIGTERM`, then `SIGKILL` after ~3 s). stdout/stderr are capped at 4 MiB each, parsed stream messages at 1000, and non-zero-exit errors include at most the first 4 KiB of stderr.
+- **Process lifecycle:** the child is spawned detached in its own process group. Timeout, caller abort, MCP request cancellation (`notifications/cancelled`), transport close, `SIGINT`, and `SIGTERM` to the server kill the whole group (`SIGTERM`, then `SIGKILL` after ~3 s — kept armed if grandchildren survive the leader's exit). On shutdown the server aborts all active workers and waits briefly (capped at 5 s) for their cleanup before exiting.
+- **Output bounds (all caps count UTF-8 bytes, not UTF-16 chars):** stdout is read line by line with a 4 MiB (4,194,304-byte) per-line cap; an oversized line is discarded and flagged `stdoutTruncated` without stopping the stream, so later lines (including the final `result` event) still parse. stderr is capped at 4 MiB; stored stream messages are capped at 1000 messages and 4 MiB cumulative JSON line bytes (`rawMessagesTruncated`); `finalText` is capped at 4 MiB and ends with a `…[final text truncated]` marker (`finalTextTruncated`). Notifications carry at most the 4 MiB line cap. Non-zero-exit errors include at most the first 4 KiB of stderr, and only the first 4 KiB is attached as `err.stderr`.
 - **Claude Code config inheritance:** the child `claude --print` inherits the user's and project's Claude Code configuration (e.g. `~/.claude`, `CLAUDE_CONFIG_DIR`, project `.claude` settings, MCP servers, hooks, skills) by design, and `--print` skips the workspace trust dialog. Only point `cwd` at project trees you trust, since project-level Claude config/hooks in that tree will load in the worker.
 
 ---

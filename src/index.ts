@@ -8,8 +8,65 @@ import { SessionRegistry } from "./session.js";
 
 const SERVER_NAME = "deepseek-mcp";
 const SERVER_VERSION = "0.2.0";
+const SHUTDOWN_GRACE_MS = 5000;
 
 const issuedSessions = new SessionRegistry();
+
+interface TrackedRun {
+  controller: AbortController;
+  done: Promise<void>;
+}
+
+const activeRuns = new Set<TrackedRun>();
+let shuttingDown = false;
+
+async function runTracked<T>(extra: ToolExtra, fn: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const controller = new AbortController();
+  const onParentAbort = () => controller.abort();
+  if (extra.signal) {
+    if (extra.signal.aborted) controller.abort();
+    else extra.signal.addEventListener("abort", onParentAbort, { once: true });
+  }
+  let promise: Promise<T>;
+  try {
+    promise = fn(controller.signal);
+  } catch (err) {
+    extra.signal?.removeEventListener("abort", onParentAbort);
+    throw err;
+  }
+  const entry: TrackedRun = {
+    controller,
+    done: promise.then(
+      () => undefined,
+      () => undefined
+    ),
+  };
+  activeRuns.add(entry);
+  try {
+    return await promise;
+  } finally {
+    activeRuns.delete(entry);
+    extra.signal?.removeEventListener("abort", onParentAbort);
+  }
+}
+
+async function shutdown(reason: string, exitCode = 0): Promise<void> {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  const runs = [...activeRuns];
+  for (const run of runs) run.controller.abort();
+  if (runs.length > 0) {
+    process.stderr.write(`[${SERVER_NAME}] ${reason}: aborting ${runs.length} active worker(s)\n`);
+    await Promise.race([
+      Promise.allSettled(runs.map((run) => run.done)),
+      new Promise<void>((resolve) => {
+        const cap = setTimeout(resolve, SHUTDOWN_GRACE_MS);
+        cap.unref();
+      }),
+    ]);
+  }
+  process.exit(exitCode);
+}
 
 const server = new McpServer(
   { name: SERVER_NAME, version: SERVER_VERSION },
@@ -25,6 +82,8 @@ const commonShape = {
     ),
   model: z
     .string()
+    .trim()
+    .min(1)
     .optional()
     .describe("Override the primary OpenCode Go model (default: deepseek-v4.1-flash, e.g. deepseek-v4-pro)."),
   permission_mode: z
@@ -40,7 +99,7 @@ const commonShape = {
     .max(MAX_TIMEOUT_MS)
     .optional()
     .describe(
-      "Hard timeout in milliseconds (> 0 and <= 86,400,000; default 1,800,000 = 30 min). The worker's whole process group is killed on expiry."
+      "Hard timeout in milliseconds (integer > 0 and <= 86,400,000; default 1,800,000 = 30 min). The worker's whole process group is killed on expiry."
     ),
 };
 
@@ -64,12 +123,22 @@ interface ToolExtra {
   _meta?: { progressToken?: string | number };
 }
 
+function safeNotify(extra: ToolExtra, notification: { method: string; params?: Record<string, unknown> }): void {
+  try {
+    void Promise.resolve(extra.sendNotification?.(notification)).catch(() => {
+      // Notifications are best-effort; a closed or broken transport must not crash the server.
+    });
+  } catch {
+    // Synchronous transport failure: ignore for the same reason.
+  }
+}
+
 function makeStreamForwarder(extra: ToolExtra, label: string) {
   const progressToken = extra._meta?.progressToken;
   let counter = 0;
   return (raw: string, parsed: unknown) => {
     counter += 1;
-    void extra.sendNotification?.({
+    safeNotify(extra, {
       method: "notifications/message",
       params: {
         level: "info",
@@ -78,7 +147,7 @@ function makeStreamForwarder(extra: ToolExtra, label: string) {
       },
     });
     if (progressToken !== undefined) {
-      void extra.sendNotification?.({
+      safeNotify(extra, {
         method: "notifications/progress",
         params: { progressToken, progress: counter },
       });
@@ -122,19 +191,22 @@ server.registerTool(
   },
   async (args, extra) => {
     const sessionId = randomUUID();
-    const result = await runClaudeDeepseek({
-      prompt: args.prompt,
-      sessionId,
-      cwd: args.cwd,
-      model: args.model,
-      permissionMode: args.permission_mode,
-      timeoutMs: args.timeout_ms,
-      signal: extra.signal,
-      onStreamMessage: makeStreamForwarder(extra as ToolExtra, "deepseek"),
-    });
-    const issuedId = result.sessionId || sessionId;
-    issuedSessions.record(issuedId, sessionId);
-    return buildResponse(issuedId, result);
+    const result = await runTracked(extra as ToolExtra, (signal) =>
+      runClaudeDeepseek({
+        prompt: args.prompt,
+        sessionId,
+        cwd: args.cwd,
+        model: args.model,
+        permissionMode: args.permission_mode,
+        timeoutMs: args.timeout_ms,
+        signal,
+        onStreamMessage: makeStreamForwarder(extra as ToolExtra, "deepseek"),
+      })
+    );
+    // The server-generated UUID is authoritative: stdout session ids never enter the
+    // registry, and failed runs (which reject above) are never registered.
+    issuedSessions.record(sessionId);
+    return buildResponse(sessionId, result);
   }
 );
 
@@ -151,23 +223,42 @@ server.registerTool(
   },
   async (args, extra) => {
     issuedSessions.assertKnown(args.session_id);
-    const result = await runClaudeDeepseek({
-      prompt: args.prompt,
-      resume: args.session_id,
-      cwd: args.cwd,
-      model: args.model,
-      permissionMode: args.permission_mode,
-      timeoutMs: args.timeout_ms,
-      signal: extra.signal,
-      onStreamMessage: makeStreamForwarder(extra as ToolExtra, "deepseek-reply"),
-    });
-    return buildResponse(result.sessionId || args.session_id, result);
+    const result = await runTracked(extra as ToolExtra, (signal) =>
+      runClaudeDeepseek({
+        prompt: args.prompt,
+        resume: args.session_id,
+        cwd: args.cwd,
+        model: args.model,
+        permissionMode: args.permission_mode,
+        timeoutMs: args.timeout_ms,
+        signal,
+        onStreamMessage: makeStreamForwarder(extra as ToolExtra, "deepseek-reply"),
+      })
+    );
+    // The registry-validated caller id stays authoritative; CLI-side id rotation is not tracked.
+    return buildResponse(args.session_id, result);
   }
 );
 
 async function main() {
   const transport = new StdioServerTransport();
+  transport.onclose = () => {
+    void shutdown("transport closed");
+  };
   await server.connect(transport);
+  // StdioServerTransport does not wire stdin EOF to onclose, so treat EOF as transport close.
+  process.stdin.once("end", () => {
+    void shutdown("stdin closed");
+  });
+  process.stdin.once("close", () => {
+    void shutdown("stdin closed");
+  });
+  process.once("SIGINT", () => {
+    void shutdown("SIGINT");
+  });
+  process.once("SIGTERM", () => {
+    void shutdown("SIGTERM");
+  });
 }
 
 main().catch((err) => {

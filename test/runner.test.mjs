@@ -1,11 +1,22 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { realpathSync, rmSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { after, test } from "node:test";
 import {
   DEFAULT_TIMEOUT_MS,
+  FINAL_TEXT_TRUNCATED_MARKER,
+  MAX_RAW_MESSAGES,
+  MAX_STREAM_BYTES,
   MAX_TIMEOUT_MS,
   PERMISSION_MODES,
   resolveContainedCwd,
@@ -23,6 +34,35 @@ after(() => {
 
 const serverRoot = realpathSync(process.cwd());
 const NEVER_SPAWN = path.join(os.tmpdir(), "deepseek-mcp-no-such-claude-binary");
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function isAlive(pid) {
+  if (!pid) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err && err.code === "EPERM";
+  }
+}
+
+async function waitFor(predicate, timeoutMs, intervalMs = 25) {
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    if (predicate()) return true;
+    await sleep(intervalMs);
+  }
+  return predicate();
+}
+
+function readPid(file) {
+  try {
+    return Number(readFileSync(file, "utf8").trim());
+  } catch {
+    return 0;
+  }
+}
 
 async function withEnv(vars, fn) {
   const saved = snapshotEnv();
@@ -43,7 +83,7 @@ test("validateSessionId accepts UUIDs and rejects anything else", () => {
   assert.throws(() => validateSessionId(""), /Invalid session_id/);
 });
 
-test("resolveTimeoutMs applies default 30 min and clamps invalid values", () => {
+test("resolveTimeoutMs applies default 30 min and rejects non-integer/out-of-range values", () => {
   assert.equal(DEFAULT_TIMEOUT_MS, 30 * 60 * 1000);
   assert.equal(resolveTimeoutMs(), DEFAULT_TIMEOUT_MS);
   assert.equal(resolveTimeoutMs(undefined), DEFAULT_TIMEOUT_MS);
@@ -51,10 +91,13 @@ test("resolveTimeoutMs applies default 30 min and clamps invalid values", () => 
   assert.equal(resolveTimeoutMs(MAX_TIMEOUT_MS), 86_400_000);
   assert.throws(() => resolveTimeoutMs(0), /must be > 0/);
   assert.throws(() => resolveTimeoutMs(-1), /must be > 0/);
+  assert.throws(() => resolveTimeoutMs(1500.5), /integer number/);
+  assert.throws(() => resolveTimeoutMs(0.5), /integer number/);
+  assert.throws(() => resolveTimeoutMs(MAX_TIMEOUT_MS + 0.5), /integer number/);
   assert.throws(() => resolveTimeoutMs(MAX_TIMEOUT_MS + 1), /must be <= 86400000/);
   assert.throws(() => resolveTimeoutMs(Number.MAX_SAFE_INTEGER), /must be <= 86400000/);
-  assert.throws(() => resolveTimeoutMs(Number.NaN), /finite number/);
-  assert.throws(() => resolveTimeoutMs(Number.POSITIVE_INFINITY), /finite number/);
+  assert.throws(() => resolveTimeoutMs(Number.NaN), /integer number/);
+  assert.throws(() => resolveTimeoutMs(Number.POSITIVE_INFINITY), /integer number/);
 });
 
 test("resolvePermissionMode defaults to acceptEdits, honors env/arg, gates bypass fail-closed", () => {
@@ -108,6 +151,34 @@ test("resolveContainedCwd confines cwd to the server launch directory", () => {
   assert.throws(() => resolveContainedCwd("", serverRoot), /non-empty/);
 });
 
+test("resolveContainedCwd rejects symlink escapes, sibling prefixes, and files", () => {
+  const base = mkdtempSync(path.join(os.tmpdir(), "deepseek-mcp-cwd-"));
+  try {
+    const root = path.join(base, "root");
+    const sub = path.join(root, "sub");
+    const outside = path.join(base, "outside");
+    const sibling = path.join(base, "root-evil");
+    mkdirSync(root);
+    mkdirSync(sub);
+    mkdirSync(outside);
+    mkdirSync(sibling);
+    writeFileSync(path.join(root, "file.txt"), "x");
+    symlinkSync(outside, path.join(root, "escape"));
+    const rootReal = realpathSync(root);
+
+    assert.equal(resolveContainedCwd("sub", root), realpathSync(sub));
+    assert.equal(resolveContainedCwd(rootReal, root), rootReal);
+    assert.throws(() => resolveContainedCwd(path.join(root, "escape"), root), /outside the MCP server cwd/);
+    assert.throws(() => resolveContainedCwd("escape", root), /outside the MCP server cwd/);
+    assert.throws(() => resolveContainedCwd(sibling, root), /outside the MCP server cwd/);
+    assert.throws(() => resolveContainedCwd("../root-evil", root), /outside the MCP server cwd/);
+    assert.throws(() => resolveContainedCwd(path.join(root, "file.txt"), root), /not a directory/);
+    assert.throws(() => resolveContainedCwd("file.txt", root), /not a directory/);
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
 test("runs fake claude with -- before the prompt and Go-only child env", async () => {
   await withEnv(
     {
@@ -127,6 +198,7 @@ test("runs fake claude with -- before the prompt and Go-only child env", async (
       assert.equal(result.exitCode, 0);
       assert.equal(result.stdoutTruncated, false);
       assert.equal(result.stderrTruncated, false);
+      assert.equal(result.finalTextTruncated, false);
       assert.equal(result.rawMessagesTruncated, false);
 
       const msg = result.rawMessages[0];
@@ -215,7 +287,7 @@ test("resume validates UUID before spawning; valid resume passes --resume", asyn
   });
 });
 
-test("cwd and permission validation fail before spawn", async () => {
+test("cwd, permission, timeout and model validation fail before spawn", async () => {
   await withEnv({ OPENCODE_API_KEY: "oc_sk_test_runner" }, async () => {
     const sid = randomUUID();
     await assert.rejects(
@@ -229,6 +301,10 @@ test("cwd and permission validation fail before spawn", async () => {
     await assert.rejects(
       runClaudeDeepseek({ prompt: "x", sessionId: sid, timeoutMs: 0, claudeBin: NEVER_SPAWN }),
       /must be > 0/
+    );
+    await assert.rejects(
+      runClaudeDeepseek({ prompt: "x", sessionId: sid, timeoutMs: 10.5, claudeBin: NEVER_SPAWN }),
+      /integer number/
     );
     await assert.rejects(
       runClaudeDeepseek({ prompt: "x", sessionId: sid, timeoutMs: MAX_TIMEOUT_MS + 1, claudeBin: NEVER_SPAWN }),
@@ -252,6 +328,9 @@ test("timeout kills the worker process group and rejects", async () => {
     );
     const elapsed = Date.now() - started;
     assert.ok(elapsed < 2500, `timeout rejection took ${elapsed} ms`);
+    const pid = readPid(path.join(fake.dir, "hang.pid"));
+    assert.ok(pid > 0, "hang.pid missing");
+    assert.equal(await waitFor(() => !isAlive(pid), 2000), true, "worker pid still alive after timeout");
   });
 });
 
@@ -267,6 +346,9 @@ test("abort signal kills the worker process group and rejects", async () => {
     });
     setTimeout(() => ac.abort(), 100);
     await assert.rejects(p, /aborted by caller/);
+    const pid = readPid(path.join(fake.dir, "hang.pid"));
+    assert.ok(pid > 0, "hang.pid missing");
+    assert.equal(await waitFor(() => !isAlive(pid), 2000), true, "worker pid still alive after abort");
 
     const pre = new AbortController();
     pre.abort();
@@ -282,6 +364,24 @@ test("abort signal kills the worker process group and rejects", async () => {
   });
 });
 
+test("SIGTERM-ignoring grandchild is SIGKILLed after the grace period", async () => {
+  await withEnv({ OPENCODE_API_KEY: "oc_sk_test_runner" }, async () => {
+    const started = Date.now();
+    await assert.rejects(
+      runClaudeDeepseek({ prompt: "HANG_TREE", sessionId: randomUUID(), timeoutMs: 200, claudeBin: fake.bin }),
+      /timed out after 200 ms/
+    );
+    const rejectedAt = Date.now();
+    const gcPid = readPid(path.join(fake.dir, "grandchild.pid"));
+    assert.ok(gcPid > 0, "grandchild.pid missing");
+    assert.equal(isAlive(gcPid), true, "grandchild should still be alive right after leader close");
+    const died = await waitFor(() => !isAlive(gcPid), 6000, 50);
+    assert.equal(died, true, "grandchild must be SIGKILLed after the ~3 s grace");
+    assert.ok(Date.now() - rejectedAt >= 1500, "SIGKILL fired earlier than the grace period");
+    assert.ok(Date.now() - started < 7000, "grandchild cleanup took too long");
+  });
+});
+
 test("stdout trailing partial line is flushed on close", async () => {
   await withEnv({ OPENCODE_API_KEY: "oc_sk_test_runner" }, async () => {
     const sid = randomUUID();
@@ -289,6 +389,71 @@ test("stdout trailing partial line is flushed on close", async () => {
     assert.equal(result.finalText, "partial-ok");
     assert.equal(result.sessionId, sid);
     assert.equal(result.exitCode, 0);
+  });
+});
+
+test("null/array/primitive/garbage lines and null content blocks do not crash", async () => {
+  await withEnv({ OPENCODE_API_KEY: "oc_sk_test_runner" }, async () => {
+    const forwarded = [];
+    const sid = randomUUID();
+    const result = await runClaudeDeepseek({
+      prompt: "WEIRD",
+      sessionId: sid,
+      claudeBin: fake.bin,
+      onStreamMessage: (raw, parsed) => forwarded.push({ raw, parsed }),
+    });
+    assert.equal(result.exitCode, 0);
+    assert.equal(result.finalText, "survived");
+    // Non-UUID / non-string / non-system-result session ids from stdout are ignored.
+    assert.equal(result.sessionId, sid);
+    assert.ok(forwarded.some((m) => m.raw === "null" && m.parsed === null));
+    assert.ok(forwarded.some((m) => m.raw === "[]" && m.parsed === null));
+    assert.ok(forwarded.some((m) => m.raw === '"primitive"' && m.parsed === null));
+    assert.ok(forwarded.some((m) => m.raw === "not json at all" && m.parsed === null));
+    assert.ok(result.rawMessages.every((m) => m && typeof m === "object" && !Array.isArray(m)));
+    assert.equal(result.rawMessages.includes(null), false);
+  });
+});
+
+test("oversized single stdout line is skipped, flagged, and later lines still parse", async () => {
+  await withEnv({ OPENCODE_API_KEY: "oc_sk_test_runner" }, async () => {
+    const sid = randomUUID();
+    const result = await runClaudeDeepseek({ prompt: "HUGE_LINE", sessionId: sid, claudeBin: fake.bin });
+    assert.equal(result.exitCode, 0);
+    assert.equal(result.stdoutTruncated, true);
+    assert.equal(result.finalText, "after-huge");
+    assert.equal(result.sessionId, sid);
+    assert.ok(result.rawMessages.length <= 3, `unexpected rawMessages: ${result.rawMessages.length}`);
+    for (const m of result.rawMessages) {
+      assert.ok(Buffer.byteLength(JSON.stringify(m)) < MAX_STREAM_BYTES);
+    }
+  });
+});
+
+test("cumulative stdout storage is bounded: rawMessages and finalText byte caps", async () => {
+  await withEnv({ OPENCODE_API_KEY: "oc_sk_test_runner" }, async () => {
+    const result = await runClaudeDeepseek({ prompt: "MANY_LINES", sessionId: randomUUID(), claudeBin: fake.bin });
+    assert.equal(result.exitCode, 0);
+    assert.equal(result.stdoutTruncated, false);
+    assert.equal(result.rawMessagesTruncated, true);
+    assert.equal(result.finalTextTruncated, true);
+    assert.ok(result.rawMessages.length > 0 && result.rawMessages.length < 100);
+    const storedBytes = result.rawMessages.reduce((n, m) => n + Buffer.byteLength(JSON.stringify(m)), 0);
+    assert.ok(storedBytes <= MAX_STREAM_BYTES, `storedBytes=${storedBytes}`);
+    assert.ok(storedBytes > MAX_STREAM_BYTES - 100_000, `storedBytes unexpectedly low: ${storedBytes}`);
+    assert.equal(Buffer.byteLength(result.finalText), MAX_STREAM_BYTES);
+    assert.ok(result.finalText.endsWith(FINAL_TEXT_TRUNCATED_MARKER));
+  });
+});
+
+test("rawMessages count cap is enforced while later result events still apply", async () => {
+  await withEnv({ OPENCODE_API_KEY: "oc_sk_test_runner" }, async () => {
+    const result = await runClaudeDeepseek({ prompt: "MANY_SMALL", sessionId: randomUUID(), claudeBin: fake.bin });
+    assert.equal(result.exitCode, 0);
+    assert.equal(result.rawMessages.length, MAX_RAW_MESSAGES);
+    assert.equal(result.rawMessagesTruncated, true);
+    assert.equal(result.finalText, "small-done");
+    assert.equal(result.finalTextTruncated, false);
   });
 });
 

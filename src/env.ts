@@ -14,6 +14,7 @@ const DEFAULT_EFFORT_LEVEL = "max";
 
 // Allowlist-by-exception: drop whole families of credentials/routing vars instead of
 // cherry-picking known-bad keys, so new provider vars cannot leak into the child.
+// Matching is case-insensitive because Windows env keys can be lowercase/mixed-case.
 const STRIP_PREFIXES = [
   "ANTHROPIC_",
   "CLAUDE_CODE_",
@@ -34,13 +35,14 @@ const STRIP_EXACT = new Set(["CLAUDECODE", "GITHUB_TOKEN", "GH_TOKEN", "NPM_TOKE
 const KEEP_EXACT = new Set(["CLAUDE_CONFIG_DIR"]);
 
 export function isStrippedEnvKey(key: string): boolean {
-  if (STRIP_EXACT.has(key)) return true;
-  if (key.startsWith("CLAUDE_")) return !KEEP_EXACT.has(key);
-  return STRIP_PREFIXES.some((prefix) => key.startsWith(prefix));
+  const normalized = key.toUpperCase();
+  if (STRIP_EXACT.has(normalized)) return true;
+  if (normalized.startsWith("CLAUDE_")) return !KEEP_EXACT.has(normalized);
+  return STRIP_PREFIXES.some((prefix) => normalized.startsWith(prefix));
 }
 
 export function buildDeepseekEnv(opts: DeepseekEnvOptions = {}): NodeJS.ProcessEnv {
-  const key = process.env.OPENCODE_API_KEY;
+  const key = process.env.OPENCODE_API_KEY?.trim();
   if (!key) {
     throw new Error(
       "OpenCode Go API key required (oc_sk_...). Set OPENCODE_API_KEY in the MCP server env."
