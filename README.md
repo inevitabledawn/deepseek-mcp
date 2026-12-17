@@ -2,9 +2,9 @@
 
 An [MCP](https://modelcontextprotocol.io) server that spawns an **OpenCode Go-backed Claude Code sub-session as a tool**.
 
-It exposes two tools to an upper Claude Code session: `deepseek` starts a fresh `claude` subprocess wired to [OpenCode Go](https://opencode.ai)'s Anthropic-compatible endpoint, runs the prompt with the full agentic loop (file edits, tool use, subagents), streams progress back as MCP log notifications, and returns the final text plus a `session_id`. `deepseek-reply` continues that session with `--resume`.
+It exposes two tools to an upper Claude Code session: `deepseek` starts a fresh `claude` subprocess wired to [OpenCode Go](https://opencode.ai)'s Anthropic-compatible endpoint, runs the prompt with the full agentic loop (file edits, tool use, subagents), streams progress back as MCP log notifications, and returns the final text plus a `session_id`. `deepseek-reply` continues a session.
 
-Fork of [N7Utb/deepseek-mcp](https://github.com/N7Utb/deepseek-mcp) (MIT), modernized for the OpenCode Go API.
+Fork of [N7Utb/deepseek-mcp](https://github.com/N7Utb/deepseek-mcp) (MIT), modernized and hardened for the OpenCode Go API.
 
 ---
 
@@ -29,6 +29,14 @@ Scopes: default is local to the current project; add `-s user` for all projects,
 
 Verify with `claude mcp list` / `claude mcp get deepseek`, or `/mcp` inside Claude Code.
 
+Optional server env knobs:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `OPENCODE_API_KEY` | — (required) | OpenCode Go API key (`oc_sk_...`) |
+| `OPENCODE_GO_WORKER_MODE` | `acceptEdits` | Default `--permission-mode` for workers |
+| `OPENCODE_GO_ALLOW_BYPASS` | unset | Set to `1` to permit `bypassPermissions` |
+
 ---
 
 ## Endpoint and models
@@ -43,7 +51,8 @@ Verify with `claude mcp list` / `claude mcp get deepseek`, or `/mcp` inside Clau
 | `ANTHROPIC_DEFAULT_HAIKU_MODEL` | `deepseek-v4.1-flash` |
 | `CLAUDE_CODE_SUBAGENT_MODEL` | `deepseek-v4.1-flash` |
 | `CLAUDE_CODE_EFFORT_LEVEL` | `max` |
-| `OPENCODE_GO_WORKER` | `1` (marker for nested workers) |
+| `OPENCODE_GO_WORKER` | `1` (recursion marker for nested workers) |
+| `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` | `1` |
 
 Available Go models include `deepseek-v4.1-flash` (default) and `deepseek-v4-pro` (pass `model: "deepseek-v4-pro"` per call).
 
@@ -56,32 +65,34 @@ Available Go models include `deepseek-v4.1-flash` (default) and `deepseek-v4-pro
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `prompt` | string | ✓ | Task / instructions for the sub-session |
-| `cwd` | string | | Working directory. Defaults to the MCP server's cwd |
-| `api_key` | string | | Per-call OpenCode Go key override. Falls back to `OPENCODE_API_KEY` |
+| `cwd` | string | | Working directory. Defaults to the MCP server's launch cwd; must resolve (realpath) to that directory or a path under it |
 | `model` | string | | Override primary model (default `deepseek-v4.1-flash`) |
-| `permission_mode` | enum | | `default` / `acceptEdits` / `bypassPermissions` / `plan` |
-| `timeout_ms` | integer | | Hard timeout; sub-session is killed on expiry |
+| `permission_mode` | enum | | `manual` / `acceptEdits` / `auto` / `dontAsk` / `plan` / `bypassPermissions` (see below) |
+| `timeout_ms` | integer | | Hard timeout in ms (`> 0` and `<= 86,400,000`; default `1,800,000` = 30 min) |
 
 Returns `{ session_id, final_text, exit_code, message_count }` plus the final text and session id as content.
 
 ### `deepseek-reply`
 
-Same fields, but requires `session_id` (from a prior `deepseek` call) and resumes that session.
+Same fields, but requires `session_id` and resumes that session.
 
-**Headless workers:** a spawned `claude --print` session cannot answer permission prompts. Pass `permission_mode: "acceptEdits"` (or `"bypassPermissions"`) when the sub-session needs to edit files or run commands.
+**Session origin:** `deepseek-reply` only accepts `session_id` values issued by this MCP server process since it started (an in-memory registry populated by successful `deepseek` calls). Sessions from earlier server runs or foreign Claude Code sessions are rejected, so `--resume` cannot be pointed at an arbitrary local transcript to forward it to Go. Restarting the server clears the registry.
+
+**Permission modes:** the default comes from `OPENCODE_GO_WORKER_MODE` (default `acceptEdits`); an explicit `permission_mode` arg overrides it. `bypassPermissions` is accepted only when `OPENCODE_GO_ALLOW_BYPASS=1` is set in the MCP server env — otherwise the call fails closed with an error.
+
+**Headless workers:** a spawned `claude --print` session cannot answer permission prompts. `acceptEdits` (the default) lets the sub-session edit files; pass `permission_mode: "bypassPermissions"` (with `OPENCODE_GO_ALLOW_BYPASS=1`) if it must also run commands without prompts.
 
 ---
 
-## API key resolution and security
+## Security notes
 
-Key resolution order:
-
-1. `api_key` argument in the tool call
-2. `OPENCODE_API_KEY` in the MCP server environment
-
-There is **no fallback** to a parent Anthropic or DeepSeek credential: an inherited `ANTHROPIC_AUTH_TOKEN` (or any other parent token) is never forwarded to the OpenCode Go endpoint.
-
-Before spawning, the child env is scrubbed of inherited Anthropic/Claude routing variables — `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL`, `ANTHROPIC_MODEL`, `ANTHROPIC_DEFAULT_{OPUS,SONNET,HAIKU}_MODEL`, `ANTHROPIC_BEDROCK_BASE_URL`, `ANTHROPIC_VERTEX_BASE_URL`, `CLAUDE_CODE_SUBAGENT_MODEL`, `CLAUDE_CODE_EFFORT_LEVEL`, `CLAUDE_CODE_USE_{BEDROCK,VERTEX,FOUNDRY}` — then overridden with the OpenCode Go values above. The parent process env is not mutated. Avoid putting real keys in committed config; prefer the environment.
+- **Key handling:** the OpenCode Go key is read only from `OPENCODE_API_KEY` in the MCP server env. There is no per-call `api_key` argument and no fallback to inherited Anthropic or DeepSeek credentials — a parent credential is never sent to the Go endpoint.
+- **Env scrubbing:** the child env is built by blocklist, not wholesale inheritance. Stripped: every `ANTHROPIC_*` (including `ANTHROPIC_CUSTOM_HEADERS`, API keys, Bedrock/Vertex base URLs), `CLAUDE_CODE_*`, `CLAUDECODE` / `CLAUDECODE_*`, `CLAUDE_*` except `CLAUDE_CONFIG_DIR`, `OPENAI_*`, `DEEPSEEK_*`, `GEMINI_*`, `GOOGLE_*`, `GCP_*`, `AWS_*`, `AZURE_*`, `VERTEX_*`, `OPENCODE_*` (including `OPENCODE_API_KEY`, so the worker cannot make nested OpenCode calls), and exact `GITHUB_TOKEN`, `GH_TOKEN`, `NPM_TOKEN`. Ordinary vars such as `PATH`, `HOME`, `USER`, `SHELL`, `TMPDIR`, `LANG`, `LC_*`, `TERM`, `XDG_*`, `SSH_AUTH_SOCK` pass through. The parent process env is never mutated.
+- **cwd confinement:** requested `cwd` is canonicalized with `realpath` and must equal or be under the realpath of the MCP server's launch cwd. Symlinks are resolved, nonexistent paths fail, and outside paths are rejected before spawning. The default cwd is the server launch cwd.
+- **Argument safety:** `session_id` must match the UUID regex before `--resume`/`--session-id` is passed, and `--` is always placed immediately before the prompt positional so a prompt starting with `-` is never parsed as a flag.
+- **Opt-in bypass:** `bypassPermissions` requires `OPENCODE_GO_ALLOW_BYPASS=1` on the MCP server; it is never enabled implicitly.
+- **Process lifecycle:** the child is spawned detached in its own process group. Timeout, caller abort, or MCP request cancellation kills the whole group (`SIGTERM`, then `SIGKILL` after ~3 s). stdout/stderr are capped at 4 MiB each, parsed stream messages at 1000, and non-zero-exit errors include at most the first 4 KiB of stderr.
+- **Claude Code config inheritance:** the child `claude --print` inherits the user's and project's Claude Code configuration (e.g. `~/.claude`, `CLAUDE_CONFIG_DIR`, project `.claude` settings, MCP servers, hooks, skills) by design, and `--print` skips the workspace trust dialog. Only point `cwd` at project trees you trust, since project-level Claude config/hooks in that tree will load in the worker.
 
 ---
 
@@ -90,7 +101,7 @@ Before spawning, the child env is scrubbed of inherited Anthropic/Claude routing
 ```bash
 npm ci
 npm run build
-npm test          # node:test against dist/env.js, no network
+npm test          # node:test against dist/, offline, uses a fake `claude` binary
 ```
 
 ---

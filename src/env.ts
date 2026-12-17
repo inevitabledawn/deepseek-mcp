@@ -1,5 +1,4 @@
 export interface DeepseekEnvOptions {
-  apiKey?: string;
   baseUrl?: string;
   primaryModel?: string;
   haikuModel?: string;
@@ -13,28 +12,38 @@ const DEFAULT_HAIKU_MODEL = "deepseek-v4.1-flash";
 const DEFAULT_SUBAGENT_MODEL = "deepseek-v4.1-flash";
 const DEFAULT_EFFORT_LEVEL = "max";
 
-const STRIP_KEYS = [
-  "ANTHROPIC_API_KEY",
-  "ANTHROPIC_AUTH_TOKEN",
-  "ANTHROPIC_BASE_URL",
-  "ANTHROPIC_MODEL",
-  "ANTHROPIC_DEFAULT_OPUS_MODEL",
-  "ANTHROPIC_DEFAULT_SONNET_MODEL",
-  "ANTHROPIC_DEFAULT_HAIKU_MODEL",
-  "ANTHROPIC_BEDROCK_BASE_URL",
-  "ANTHROPIC_VERTEX_BASE_URL",
-  "CLAUDE_CODE_SUBAGENT_MODEL",
-  "CLAUDE_CODE_EFFORT_LEVEL",
-  "CLAUDE_CODE_USE_BEDROCK",
-  "CLAUDE_CODE_USE_VERTEX",
-  "CLAUDE_CODE_USE_FOUNDRY",
+// Allowlist-by-exception: drop whole families of credentials/routing vars instead of
+// cherry-picking known-bad keys, so new provider vars cannot leak into the child.
+const STRIP_PREFIXES = [
+  "ANTHROPIC_",
+  "CLAUDE_CODE_",
+  "CLAUDECODE_",
+  "OPENAI_",
+  "DEEPSEEK_",
+  "GEMINI_",
+  "GOOGLE_",
+  "GCP_",
+  "AWS_",
+  "AZURE_",
+  "VERTEX_",
+  "OPENCODE_",
 ];
 
+const STRIP_EXACT = new Set(["CLAUDECODE", "GITHUB_TOKEN", "GH_TOKEN", "NPM_TOKEN"]);
+
+const KEEP_EXACT = new Set(["CLAUDE_CONFIG_DIR"]);
+
+export function isStrippedEnvKey(key: string): boolean {
+  if (STRIP_EXACT.has(key)) return true;
+  if (key.startsWith("CLAUDE_")) return !KEEP_EXACT.has(key);
+  return STRIP_PREFIXES.some((prefix) => key.startsWith(prefix));
+}
+
 export function buildDeepseekEnv(opts: DeepseekEnvOptions = {}): NodeJS.ProcessEnv {
-  const key = opts.apiKey ?? process.env.OPENCODE_API_KEY;
+  const key = process.env.OPENCODE_API_KEY;
   if (!key) {
     throw new Error(
-      "OpenCode Go API key required (oc_sk_...). Pass api_key in the tool call or set OPENCODE_API_KEY in the MCP server env."
+      "OpenCode Go API key required (oc_sk_...). Set OPENCODE_API_KEY in the MCP server env."
     );
   }
 
@@ -44,13 +53,14 @@ export function buildDeepseekEnv(opts: DeepseekEnvOptions = {}): NodeJS.ProcessE
 
   const inherited: NodeJS.ProcessEnv = {};
   for (const [k, v] of Object.entries(process.env)) {
-    if (STRIP_KEYS.includes(k)) continue;
+    if (isStrippedEnvKey(k)) continue;
     inherited[k] = v;
   }
 
   return {
     ...inherited,
     OPENCODE_GO_WORKER: "1",
+    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
     ANTHROPIC_BASE_URL: opts.baseUrl ?? DEFAULT_BASE_URL,
     ANTHROPIC_AUTH_TOKEN: key,
     ANTHROPIC_MODEL: primary,
