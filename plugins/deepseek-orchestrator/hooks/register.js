@@ -3,7 +3,8 @@
 // and draw the OpenCode Go usage limits plus a live worker counter above the prompt.
 
 import { OPENCODE_ICON_PNG } from './opencode-icon.js'
-import { KEY_SUFFIX, USAGE_URL, bandRuns, parseUsage } from './usage.js'
+import { ringSource } from './ring.js'
+import { KEY_SUFFIX, USAGE_URL, counterRuns, dividerRuns, meterTextRuns, parseUsage, placeholderRuns } from './usage.js'
 
 const TTL_MS = 60_000
 const FETCH_TIMEOUT_MS = 10_000
@@ -240,8 +241,9 @@ export function register(on, options) {
       }
       const { Box, Image, Text } = $.ui.resolve(e)
       const meters = cached && cached.ok ? cached.meters : null
-      const hasUsage = Array.isArray(meters) && meters.length > 0
+      const meterList = Array.isArray(meters) && meters.length > 0 ? meters : null
       const hasWorkers = running > 0 || done > 0 || failed > 0
+      const counter = counterRuns({ running, done, failed })
       const span = run => {
         switch (run.style) {
           case 'accent': return Text({ color: 'claude', bold: true, children: [run.text] })
@@ -251,29 +253,52 @@ export function register(on, options) {
           default: return run.text
         }
       }
-      // Full-width row keeps the icon and line left-aligned on every surface; Image rows:1 and the
-      // single Text row keep it one cell tall. size and mono are ignored by the terminal and keep
-      // the gauge even in the Desktop app. Unsupported surfaces draw the Image's dim alt text.
-      return Box({
-        flexDirection: 'row',
-        width: '100%',
-        children: [
-          Image({
-            source: { png: OPENCODE_ICON_PNG },
+      const lineText = (children, props = {}) => Text({
+        size: 'footnote',
+        mono: true,
+        tabular: true,
+        wrap: 'truncate-end',
+        maxLines: 1,
+        ...props,
+        children: Array.isArray(children) ? children : [children],
+      })
+      const children = [
+        Image({
+          source: { png: OPENCODE_ICON_PNG },
+          columns: 2,
+          rows: 1,
+          alt: 'OpenCode',
+        }),
+      ]
+      if (!meterList) {
+        children.push(lineText([...placeholderRuns(), ...counter].map(span), { dimColor: !hasWorkers }))
+      } else {
+        children.push(lineText('  '))
+        for (let i = 0; i < meterList.length; i++) {
+          const meter = meterList[i]
+          if (i > 0) children.push(lineText(dividerRuns().map(span)))
+          children.push(Image({
+            source: ringSource(meter.percent, meter.limited),
             columns: 2,
             rows: 1,
-            alt: 'OpenCode',
-          }),
-          Text({
-            dimColor: !hasUsage && !hasWorkers,
-            size: 'footnote',
-            mono: true,
-            tabular: true,
-            wrap: 'truncate-end',
-            maxLines: 1,
-            children: bandRuns(meters, { running, done, failed }).map(span),
-          }),
-        ],
+            alt: meter.label + ' ' + meter.percent + '%',
+          }))
+          children.push(lineText(meterTextRuns(meter).map(span)))
+        }
+        if (counter.length > 0) children.push(lineText(counter.map(span)))
+      }
+      // Centered one-cell-tall row: nowrap + hidden overflow keep the sectors on a single line on
+      // every surface and width; Image rows:1 and Text maxLines:1 are the height floor. size and
+      // mono are ignored by the terminal and keep the rings and spacing even in the Desktop app.
+      // Surfaces that cannot draw pictures show each Image's dim alt text instead.
+      return Box({
+        flexDirection: 'row',
+        justifyContent: 'center',
+        alignItems: 'center',
+        flexWrap: 'nowrap',
+        width: '100%',
+        overflow: 'hidden',
+        children,
       })
     } catch {
       return next(e)

@@ -3,11 +3,8 @@
 
 export const USAGE_URL = 'https://opencode.ai/inference/go/v1/usage'
 export const KEY_SUFFIX = '/.config/opencode-go/api_key'
-export const METER_CELLS = 8
 
-// Bracket-free meter cells; the OpenCode mark is an Image leaf beside this text.
-const FILLED = '▰'
-const EMPTY = '▱'
+const DIVIDER = '│'
 
 const METERS = [
   ['rolling', '5h'],
@@ -43,35 +40,31 @@ export function parseUsage(text) {
   return meters
 }
 
-// Fills eight cells for a percent, clamped to 0-100.
-export function meterCells(percent) {
-  const clamped = Math.min(100, Math.max(0, percent))
-  const filled = Math.min(METER_CELLS, Math.max(0, Math.round((clamped / 100) * METER_CELLS)))
-  return { filled: FILLED.repeat(filled), empty: EMPTY.repeat(METER_CELLS - filled) }
+// Text runs for one meter sector beside its ring: " 5h 30%" with a dim label
+// and plain percent, or the whole sector red and bold when rate-limited.
+export function meterTextRuns(meter) {
+  const value = meter.label + ' ' + meter.percent + '%'
+  if (meter.limited) {
+    return [{ text: ' ' + value, style: 'limited' }]
+  }
+  return [
+    { text: ' ' + meter.label + ' ', style: 'dim' },
+    { text: meter.percent + '%', style: 'normal' },
+  ]
 }
 
-// Splits the row into styled runs: dim (labels, separators, empty cells),
-// accent (filled cells), normal (percents), and limited (red and bold). The
-// leading spacing starts the text beside the OpenCode icon Image.
-export function usageRuns(meters) {
-  if (!Array.isArray(meters) || meters.length === 0) {
-    return [{ text: ' —', style: 'dim' }]
-  }
-  const runs = []
-  for (let i = 0; i < meters.length; i++) {
-    const meter = meters[i]
-    runs.push(i === 0 ? { text: '  ', style: 'normal' } : { text: '  ·  ', style: 'dim' })
-    const { filled, empty } = meterCells(meter.percent)
-    if (meter.limited) {
-      runs.push({ text: meter.label + ' ' + filled + empty + ' ' + meter.percent + '%', style: 'limited' })
-      continue
-    }
-    runs.push({ text: meter.label + ' ', style: 'dim' })
-    if (filled) runs.push({ text: filled, style: 'accent' })
-    if (empty) runs.push({ text: empty, style: 'dim' })
-    runs.push({ text: ' ' + meter.percent + '%', style: 'normal' })
-  }
-  return runs
+// Text runs for the vertical sector separator between two meters.
+export function dividerRuns() {
+  return [
+    { text: '  ', style: 'normal' },
+    { text: DIVIDER, style: 'dim' },
+    { text: '  ', style: 'normal' },
+  ]
+}
+
+// Text runs for the no-usage fallback beside the icon.
+export function placeholderRuns() {
+  return [{ text: ' —', style: 'dim' }]
 }
 
 // Appends the worker counter after the usage runs: accent+bold running number,
@@ -103,14 +96,4 @@ export function counterRuns(counts) {
     )
   }
   return runs
-}
-
-// The whole band row: usage meters followed by the worker counter.
-export function bandRuns(meters, counts) {
-  return [...usageRuns(meters), ...counterRuns(counts)]
-}
-
-// Plain-text form of the usage row, as the band shows it.
-export function usageText(meters) {
-  return usageRuns(meters).map(run => run.text).join('')
 }
